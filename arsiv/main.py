@@ -59,10 +59,13 @@ def texts(width, draw, theme, config):
     response = requests.get(
         "https://api.openweathermap.org/data/2.5/weather?q=%s,%s&units=%s&APPID=%s" % (
             config["city"], config["country_prefix"], config["units"], config["open_weather_map_api_key"]))
-
+    print("https://api.openweathermap.org/data/2.5/weather?q=%s,%s&units=%s&APPID=%s" % (
+             config["city"], config["country_prefix"], config["units"], config["open_weather_map_api_key"]))
+    print(response.text)
     json_response = json.loads(response.text)
 
-    content = "%s`C  %s H" % (json_response["main"]["temp"], json_response["main"]["humidity"])
+    #content = "%s`C  %s H" % (json_response["main"]["temp"], json_response["main"]["humidity"])
+    content = "%s`C  %s H" % (1,  1)
     color = theme_data['colors']['second']
     (x, y) = (int(theme_data['x']), (size * 2) + (padding * 6))
     draw.text((x, y), content, color, font=font)

@@ -1,0 +1,24 @@
+#!/bin/sh
+# Release derler, ~/Applications/Dashboard.app paketler ve oturum açılışına ekler.
+set -e
+cd "$(dirname "$0")"
+cargo build --release
+APP="$HOME/Applications/Dashboard.app"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp assets/icon.icns "$APP/Contents/Resources/icon.icns"
+cp target/release/dashboard "$APP/Contents/MacOS/dashboard"
+cat > "$APP/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleName</key><string>Dashboard</string>
+  <key>CFBundleIdentifier</key><string>local.my-screen-dashboard</string>
+  <key>CFBundleIconFile</key><string>icon</string>
+  <key>CFBundleExecutable</key><string>dashboard</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>NSHighResolutionCapable</key><true/>
+</dict></plist>
+PLIST
+osascript -e "tell application \"System Events\" to if not (exists login item \"Dashboard\") then make login item at end with properties {path:\"$APP\", hidden:false}"
+touch "$APP"  # Finder ikon önbelleğini tazele
+echo "Kuruldu: $APP (oturum açılışında başlar)"
