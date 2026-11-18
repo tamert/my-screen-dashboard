@@ -1115,7 +1115,7 @@ struct App {
 
 // ---------- şehir sahnesi: ekranda kalıcı iz olmasın diye dakikada bir pano sağa kayar, şehir gelir ----------
 
-const DONGU: i64 = 120_000; // sahne 2 dakikada bir gelir
+const DONGU: i64 = 180_000; // sahne 3 dakikada bir gelir
 const SAHNE: i64 = 30_000; // döngünün kaçıncı ms'inde başlar
 const SAHNE_MS: i64 = 20_000;
 const TABELA: (std::ops::Range<i32>, std::ops::Range<i32>) = (160..200, 71..85); // görseldeki LED tabelanın içi
