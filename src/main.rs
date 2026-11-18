@@ -313,7 +313,8 @@ impl Text {
             let mut pen = x;
             for ch in s.chars() {
                 let (m, bmp) = self.glyph(ch);
-                let gy = CAP - m.height as i32 - m.ymin;
+                // fontta ":" alta yakın, rakam yüksekliğinde ortala
+                let gy = if ch == ':' { (CAP - m.height as i32) / 2 } else { CAP - m.height as i32 - m.ymin };
                 for r in 0..m.height {
                     for col in 0..m.width {
                         if bmp[r * m.width + col] > 127 {
@@ -577,32 +578,94 @@ fn city(c: &mut Canvas, r: R, secs: u32, dl: f32) {
     for side in [-1, 1] {
         // caminin dış minaresinden (±56 birim) panelin kenarına kadar
         let (mut x, mut i) = (58 * u, 0u32);
-        while x < r.w / 2 {
+        // sağ tarafta kart yanında ~3 minare genişliğinde boşluk kalsın
+        let bosluk = if side > 0 { 15 * u } else { 0 };
+        let mut son = cx + 58 * u; // sağdaki son binanın sağ kenarı
+        while x < r.w / 2 - bosluk {
             let h0 = (i + 7).wrapping_mul(2654435761) ^ if side < 0 { 0x9e37 } else { 0 };
-            let (bw, bh) = (12 + (h0 >> 27) as i32 % 8, 16 + (h0 >> 20) as i32 % 18);
+            let (bw, mut bh) = (12 + (h0 >> 27) as i32 % 8, 16 + (h0 >> 20) as i32 % 18);
+            // sağda kenara doğru evler alçalır, boşluğa küt diye bitmesin
+            if side > 0 { bh -= (bh - 12).max(0) * (x - 58 * u) / (r.w / 2 - bosluk - 58 * u).max(1); }
             let left0 = if side < 0 { cx - x - bw * u } else { cx + x };
             // panel kenarında kırp (komşu alana taşmasın)
             let left = left0.max(r.x + 1);
-            let w = (left0 + bw * u).min(r.x + r.w - 1) - left;
+            let w = (left0 + bw * u).min(r.x + r.w - 1 - bosluk) - left;
             if w < 4 * u { break; }
             let bw = w / u;
             // gündüz duvarlar lavanta / tuğla / leylak sırayla
             let wall = k(0x7a2266, [0x9e8cc0, 0xb8786a, 0x8a7ab4][(i % 3) as usize]);
-            c.rect(left, gy - bh * u, w, bh * u, wall);
-            c.rect(left + w - 2 * u, gy - bh * u, 2 * u, bh * u, shade);
-            c.rect(left, gy - bh * u - u, w, u, roof);
-            // pencereler: 2x2 birim, 2 birim arayla
-            for wy in (3..bh - 2).step_by(4) {
-                for wx in (2..bw - 3).step_by(4) {
-                    let k = (h0 ^ (wy as u32 * 31 + wx as u32)).wrapping_mul(0x2c1b3c6d) ^ tick.wrapping_mul(0x9e3779b9);
-                    // her pencerenin kendi yanma eşiği: gün batarken teker teker yanar
-                    let esik = (k >> 8 & 0xff) as f32 / 255.0 * 0.6 + 0.2;
-                    let col = if k >> 29 < 3 && dl < esik { lit[(k >> 26) as usize % 3] } else { mix(dark, 0x6e7fae, dl * 0.8) };
-                    c.rect(left + wx * u, gy - (wy + 2) * u, 2 * u, 2 * u, col);
+            let pencere = |wx: i32, wy: i32| {
+                let k = (h0 ^ (wy as u32 * 31 + wx as u32)).wrapping_mul(0x2c1b3c6d) ^ tick.wrapping_mul(0x9e3779b9);
+                // her pencerenin kendi yanma eşiği: gün batarken teker teker yanar
+                let esik = (k >> 8 & 0xff) as f32 / 255.0 * 0.6 + 0.2;
+                if k >> 29 < 3 && dl < esik { lit[(k >> 26) as usize % 3] } else { mix(dark, 0x6e7fae, dl * 0.8) }
+            };
+            let kapi = k(0x2a0d3a, 0x5a3a5a);
+            // şehir sahnesindeki gibi üç tip: kırma çatılı ev, tenteli dükkân, tuğla bantlı apartman
+            let tip = (h0 >> 13) % 3;
+            let bh = if tip == 0 { bh.min(20) } else { bh };
+            let top = gy - bh * u;
+            c.rect(left, top, w, bh * u, wall);
+            c.rect(left + w - 2 * u, top, 2 * u, bh * u, shade);
+            let mut ust = bh - 2; // pencerelerin çıkabileceği en üst birim
+            match tip {
+                0 => {
+                    // kiremit çatı: her sırada bir birim içeri, sıralar açık/koyu
+                    let rh = (bw / 2).min(9);
+                    for row in 0..rh {
+                        let col = if row % 2 == 0 { k(0x3a1048, 0x7a4a5a) } else { k(0x4a1a58, 0x8e5a64) };
+                        c.rect(left + row * u, top - (row + 1) * u, w - 2 * row * u, u, col);
+                    }
+                    if rh >= 5 { c.rect(left + w / 2 - u, top - (rh / 2 + 1) * u, 2 * u, 2 * u, pencere(0, 99)); }
+                    c.rect(left, top, w, u, k(0x9a3a8a, 0xd8c8b0)); // saçak
+                    c.rect(left + 2 * u, gy - 5 * u, 3 * u, 5 * u, kapi);
+                }
+                1 => {
+                    // dükkân: çıkıntılı korniş, çizgili tente, geniş vitrin
+                    c.rect(left - u, top - u, w + 2 * u, 2 * u, k(0x9a3a8a, 0xd8c8b0));
+                    for s in 0..(w / u) {
+                        c.rect(left + s * u, gy - 8 * u, u, 2 * u, if s % 2 == 0 { k(PINK, 0xe0603a) } else { k(0x5a1a50, 0xf6d6a8) });
+                    }
+                    let vitrin = if dl < 0.5 { 0xffb070 } else { 0xf6c8a4 };
+                    c.rect(left + u, gy - 5 * u, w - 6 * u, 4 * u, vitrin);
+                    c.rect(left + w - 5 * u, gy - 6 * u, 2 * u, 6 * u, kapi);
+                    ust = bh - 3;
+                }
+                _ => {
+                    // apartman: korniş ve 5 birimde bir tuğla bandı
+                    c.rect(left, top - u, w, u, roof);
+                    for by in (5..bh).step_by(5) { c.rect(left, gy - by * u, w - 2 * u, u, mix(wall, shade, 0.5)); }
+                }
+            }
+            // pencereler: 2x2 birim, 2 birim arayla (dükkânda tentenin üstünden başlar)
+            let alt = if tip == 1 { 10 } else if tip == 0 { 7 } else { 3 };
+            for wy in (alt..ust).step_by(4) {
+                for wx in (if tip == 0 { 6 } else { 2 }..bw - 3).step_by(4) {
+                    c.rect(left + wx * u, gy - (wy + 2) * u, 2 * u, 2 * u, pencere(wx, wy));
                 }
             }
             x += bw * u + u;
             i += 1;
+            son = left + w;
+        }
+        // sağdaki boşluk: sokak lambası ve ağaçlar
+        let g1 = r.x + r.w - 1;
+        if side > 0 && g1 - son >= 8 * u {
+            let direk = k(0x3a2a5a, 0x6a6a8a);
+            let lx = son + 2 * u;
+            c.rect(lx, gy - 10 * u, u, 10 * u, direk);
+            c.rect(lx, gy - 10 * u, 3 * u, u, direk);
+            c.rect(lx + 2 * u, gy - 9 * u, u, u, if dl < 0.5 { YELLOW } else { 0xd8d8e0 });
+            let (mut tx, mut j) = (lx + 8 * u, 0);
+            loop {
+                let rr = 3 * u + (j % 2) * u;
+                if tx + rr >= g1 { break; }
+                c.rect(tx - u / 2, gy - 4 * u, u, 4 * u, k(0x2a0d3a, 0x6a4a4a));
+                c.circle(tx, gy - 4 * u - rr, rr, k(0x1f5a6a, 0x6aa88a));
+                c.circle(tx - u, gy - 4 * u - rr - u, rr / 2, k(0x2a7a7a, 0x8cc8a4));
+                tx += 2 * rr + u;
+                j += 1;
+            }
         }
     }
 }
@@ -855,9 +918,6 @@ fn draw(c: &mut Canvas, t: &mut Text, d: &Data, z: &Saziye, now: DateTime<Local>
     let mr = R { y: pr.y + pr.h - mh, h: mh, ..pr };
     city(c, mr, secs, dl);
     mosque(c, mr, dl);
-    // tek panel: komşu alanlar 1 noktalık çizgiyi paylaşır
-    for r in [pr, sz, we, cl, dt] { c.frame(R { w: r.w + 1, h: r.h + 1, ..r }, FRAME); }
-    c.frame(full, FRAME);
 
     // --- şaziye alanı: Şaziye son 20 dk'da yazdıysa onun çizimi/yazısı, yoksa kayan kartlar ---
     let s = sz.inset(4);
@@ -934,11 +994,25 @@ fn draw(c: &mut Canvas, t: &mut Text, d: &Data, z: &Saziye, now: DateTime<Local>
         t.draw(c, desc(w.code), rest.x, rest.y, 1, ink(0x9cff57, 0x1f5a10), ink(YELLOW, 0x5a4a00));
         let by = rest.y + 15;
         t.draw(c, &format!("Rüzgar {} km/s", w.wind.round() as i64), rest.x, by, 1, ink(0x9fb4ff, 0x23306e), ink(0x9fb4ff, 0x23306e));
-        let bars = R { y: by + 16, h: rest.y + rest.h - by - 16, ..rest };
+        // altta 14 nokta saat etiketlerine
+        let bars = R { y: by + 16, h: rest.y + rest.h - by - 16 - 14, ..rest };
         if !w.hourly.is_empty() && bars.h > 2 {
             let (lo, hi) = w.hourly.iter().fold((f64::MAX, f64::MIN), |(a, b), &v| (a.min(v), b.max(v)));
             let n = w.hourly.len() as i32;
             let bw = bars.w / n;
+            // günün en düşük/en yüksek derecesi, hava satırının sağında (sığarsa)
+            let mm = format!("{}°/{}°", lo.round() as i64, hi.round() as i64);
+            let mx = rest.x + rest.w - t.width(&mm, 1);
+            if mx > rest.x + t.width(desc(w.code), 1) + 8 {
+                t.draw(c, &mm, mx, rest.y, 1, ink(0x9fb4ff, 0x23306e), ink(0x9fb4ff, 0x23306e));
+            }
+            for h in [0, 6, 12, 18] {
+                if h < n {
+                    let l = format!("{h:02}");
+                    let lw = t.width(&l, 1);
+                    t.draw(c, &l, bars.x + h * bw + (bw - 1 - lw) / 2, bars.y + bars.h + 2, 1, ink(0x7f8fd8, 0x4a5a8e), ink(0x7f8fd8, 0x4a5a8e));
+                }
+            }
             for (i, &v) in w.hourly.iter().enumerate() {
                 let f = if hi > lo { ((v - lo) / (hi - lo)) as f32 } else { 0.5 };
                 let bh = 2 + (f * (bars.h - 2) as f32) as i32;
@@ -1039,6 +1113,91 @@ struct App {
     saziye_mtime: Option<std::time::SystemTime>,
 }
 
+// ---------- şehir sahnesi: ekranda kalıcı iz olmasın diye dakikada bir pano sağa kayar, şehir gelir ----------
+
+const DONGU: i64 = 120_000; // sahne 2 dakikada bir gelir
+const SAHNE: i64 = 30_000; // döngünün kaçıncı ms'inde başlar
+const SAHNE_MS: i64 = 20_000;
+const TABELA: (std::ops::Range<i32>, std::ops::Range<i32>) = (160..200, 71..85); // görseldeki LED tabelanın içi
+const GECIS_MS: i64 = 700;
+const SW: i32 = 255; // görselin asıl piksel boyutu (8x büyütülmüş halinden küçültüldü)
+const SH: i32 = 144;
+const YOL: i32 = 126; // görselin kendi yolu bu satırda başlar; yol yerine saatin koyu şeridi kullanılır
+static SEHIR: &[u8] = include_bytes!("../assets/sehir.rgb");
+
+fn sehir_px(x: i32, y: i32) -> u32 {
+    let i = ((y.clamp(0, SH - 1) * SW + x.rem_euclid(SW)) * 3) as usize;
+    (SEHIR[i] as u32) << 16 | (SEHIR[i + 1] as u32) << 8 | SEHIR[i + 2] as u32
+}
+
+/// Görseldeki (x, y) noktasının `t` saniyedeki rengi: bulutlar kayar, tren ilerler, tabela pırıldar.
+fn sehir_renk(x: i32, y: i32, t: f32) -> u32 {
+    const GOK: u32 = 0x70f0ca;
+    const BULUT: u32 = 0xffffd1;
+    let gok = |x: i32, y: i32| {
+        let c = sehir_px(x, y);
+        c == GOK || c == BULUT || (27..=37).contains(&y) && (0..57).contains(&x) // trenin eski yeri de gök
+    };
+    // tren: burnu 57'den sağa gider, gövde pencereleri 32'lik adımla tekrarlar; binaların arkasından geçer, çıkınca soldan yeniden girer
+    if (27..=37).contains(&y) && gok(x, y) {
+        const L: i32 = 17 + 32 * 3; // tren boyu
+        let d = (57 + (t * 35.0) as i32) % (SW + L + 40) - x; // burundan geriye uzaklık
+        if (1..=L).contains(&d) {
+            let sx = if d <= 17 { 57 - d } else { 40 - (d - 17) % 32 };
+            return sehir_px(sx, y);
+        }
+    }
+    if gok(x, y) {
+        let c = sehir_px(x - (t * 4.0) as i32, y);
+        return if c == BULUT { c } else { GOK };
+    }
+    let c = sehir_px(x, y);
+    // LED tabela: noktalar söner, üstüne sahne() bir sonraki vakti kaydırır
+    if TABELA.0.contains(&x) && TABELA.1.contains(&y) && c >> 16 > 0x80 { return 0x4d5382; }
+    c
+}
+
+/// `p`: sahne başından beri geçen ms (sahne dışındaysa hiçbir şey yapmaz). `yazi` tabelada kayar.
+fn sahne(c: &mut Canvas, tx: &mut Text, p: i64, yazi: &str) {
+    // ponytail: yalnız yatay yerleşim; dikey ekranda sahne yok, gerekirse draw'daki bölgeyi buraya geçir
+    if !(0..SAHNE_MS).contains(&p) || c.w < c.h { return; }
+    let w = c.w;
+    // yalnız üst bölge (gök) kayar; saatin koyu şeridi yerinde kalır, şehrin kaldırımı onun üstüne oturur
+    let bh = c.h * 66 / 100; // draw'daki full.split_v(66) ile aynı
+    let ease = |f: f32| { let f = f.clamp(0.0, 1.0); f * f * (3.0 - 2.0 * f) };
+    // giriş: pano sağa kayar, şehir soldan gelir; çıkış: şehir sağa gider, pano soldan döner
+    let (pano, ox) = if p < SAHNE_MS - GECIS_MS {
+        let d = (ease(p as f32 / GECIS_MS as f32) * w as f32) as i32;
+        (d, d - w)
+    } else {
+        let d = (ease((p - (SAHNE_MS - GECIS_MS)) as f32 / GECIS_MS as f32) * w as f32) as i32;
+        (d - w, d)
+    };
+    for row in c.px.chunks_mut(w as usize).take(bh as usize) {
+        if pano >= 0 { row.copy_within(0..(w - pano) as usize, pano as usize) } else { row.copy_within((-pano) as usize.., 0) }
+    }
+    let t = p as f32 / 1000.0;
+    // genişliğe sığdır, alttan hizala (gökyüzünün tepesi kırpılır; bölge daha uzunsa üst gök rengiyle uzar)
+    let s = w as f32 / SW as f32;
+    for y in 0..bh {
+        let sy = YOL - 1 - ((bh - 1 - y) as f32 / s) as i32;
+        for x in ox.max(0)..(ox + w).min(w) {
+            c.px[(y * w + x) as usize] = sehir_renk(((x - ox) as f32 / s) as i32, sy, t);
+        }
+    }
+    // tabela yazısı: sağdan sola kayar, metin kendini tekrarlar
+    let tw = tx.width(yazi, 1);
+    if tw > 0 {
+        let gx = |sx: i32| ox + (sx as f32 * s) as i32;
+        let gy = |sy: i32| bh - 1 - ((YOL - 1 - sy) as f32 * s) as i32;
+        let r = R { x: gx(TABELA.0.start), y: gy(TABELA.1.start), w: gx(TABELA.0.end) - gx(TABELA.0.start), h: gy(TABELA.1.end) - gy(TABELA.1.start) };
+        c.clip = Some(r);
+        let pos = r.x + r.w - (t * 25.0) as i32 % tw;
+        for x in [pos - tw, pos] { tx.draw(c, yazi, x, r.y + (r.h - CAP) / 2, 1, YELLOW, 0xffa62b); }
+        c.clip = None;
+    }
+}
+
 impl App {
     fn redraw(&mut self) {
         let Some(win) = &mut self.win else { return };
@@ -1050,7 +1209,15 @@ impl App {
         if (cw, ch) != (self.canvas.w, self.canvas.h) {
             self.canvas = Canvas { w: cw, h: ch, px: vec![0; (cw * ch) as usize], clip: None };
         }
-        draw(&mut self.canvas, &mut self.text, &self.data.lock().unwrap(), &self.saziye, Local::now());
+        let now = Local::now();
+        let d = self.data.lock().unwrap();
+        draw(&mut self.canvas, &mut self.text, &d, &self.saziye, now);
+        let yazi = d.prayers.as_ref().map_or(String::new(), |ps| {
+            let (ni, left) = next_prayer(&ps.mins, now.num_seconds_from_midnight());
+            format!("{} {}  {} KALDI     ", UPPER[ni], hhmm(ps.mins[ni]), dur(left))
+        });
+        drop(d);
+        sahne(&mut self.canvas, &mut self.text, now.timestamp_millis() % DONGU - SAHNE, &yazi);
         win.surface.resize(nw, nh).unwrap();
         let mut buf = win.surface.buffer_mut().unwrap();
         buf.copy_from_slice(&self.canvas.px);
@@ -1111,7 +1278,8 @@ impl ApplicationHandler for App {
         // (tam saniyeye kadar uyumak kaymayı atlıyordu: kayma 7.4 sn'de başlar, uyku 7.0'dan 8.0'a gider)
         let f = now.timestamp_millis() % KART_MS;
         let bas = KART_MS - KAYMA_MS;
-        let ms = if f >= bas || f < 1300 { // kayma ve geliş zıplaması
+        let sp = now.timestamp_millis() % DONGU - SAHNE;
+        let ms = if f >= bas || f < 1300 || (0..SAHNE_MS).contains(&sp) { // kayma, geliş zıplaması, şehir sahnesi
             if let Some(w) = &self.win { w.window.request_redraw(); }
             33
         } else {
