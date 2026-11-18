@@ -353,7 +353,8 @@ fn wrap(s: &str, w: i32, max: usize, mut adv: impl FnMut(char) -> i32) -> Vec<St
 
 /// Caminin iki yanında aynı tonlarda apartmanlar; pencerelerin bir kısmı yanar, birkaç dakikada bir değişir.
 /// Ölçek ve merkez `mosque` ile aynı; cami üstüne çizildiği için arkada kalırlar.
-fn city(c: &mut Canvas, r: R, secs: u32) {
+/// dl (gündüzlük 0..1): ışıklar akşam yanmaya başlar, gündüz camlar gök rengini yansıtır.
+fn city(c: &mut Canvas, r: R, secs: u32, dl: f32) {
     let u = (r.w / 114).min(r.h / 52).max(1);
     let (cx, gy) = (r.x + r.w / 2, r.y + r.h);
     let (wall, shade, roof, dark, lit) = (0x7a2266, 0x5a1a50, 0x29c6d6, 0x2a0d3a, [YELLOW, 0xffa3cf, 0x9ff6ff]);
@@ -377,7 +378,9 @@ fn city(c: &mut Canvas, r: R, secs: u32) {
             for wy in (3..bh - 2).step_by(4) {
                 for wx in (2..bw - 3).step_by(4) {
                     let k = (h0 ^ (wy as u32 * 31 + wx as u32)).wrapping_mul(0x2c1b3c6d) ^ tick.wrapping_mul(0x9e3779b9);
-                    let col = if k >> 29 < 3 { lit[(k >> 26) as usize % 3] } else { dark };
+                    // her pencerenin kendi yanma eşiği: gün batarken teker teker yanar
+                    let esik = (k >> 8 & 0xff) as f32 / 255.0 * 0.6 + 0.2;
+                    let col = if k >> 29 < 3 && dl < esik { lit[(k >> 26) as usize % 3] } else { mix(dark, 0x8fb8e0, dl * 0.7) };
                     c.rect(left + wx * u, gy - (wy + 2) * u, 2 * u, 2 * u, col);
                 }
             }
@@ -548,7 +551,7 @@ fn draw(c: &mut Canvas, t: &mut Text, d: &Data, z: &Saziye, now: DateTime<Local>
     let gray = code >= 3; // kapalı, sis, yağış
     let wet = matches!(code, 51..=67 | 80..=82 | 95..);
     let snow = matches!(code, 71..=77 | 85 | 86);
-    let (day_top, day_bot) = if gray { (0x3c4a68, 0x7a88a2) } else { (0x2560b4, 0x6aa2dc) };
+    let (day_top, day_bot) = if wet || snow { (0x7d889e, 0xa6aebe) } else if gray { (0x95a1b8, 0xc2c9d6) } else { (0x63a4e8, 0xb2dcf8) };
     let sky = R { h: we.y + we.h, ..full };
     let sky_col = |y: i32| {
         let t = y as f32 / sky.h as f32;
@@ -598,7 +601,7 @@ fn draw(c: &mut Canvas, t: &mut Text, d: &Data, z: &Saziye, now: DateTime<Local>
     }
     // bulutlar: hava koduna göre sayı ve renk, saniyede 1 nokta (kapalıda 2) sağa kayar
     let clouds = match code { 0 => 0, 1 => 2, 2 => 4, 3 | 45 | 48 => 7, _ => 6 };
-    let (lit, shade) = if wet || snow { (0x8f98ac, 0x646e86) } else if gray { (0xc4ccda, 0x96a0b6) } else { (0xf2f7ff, 0xc6d4ea) };
+    let (lit, shade) = if wet || snow { (0x6a7388, 0x545c70) } else if gray { (0xdfe4ec, 0xaab3c4) } else { (0xffffff, 0xd8e2f0) };
     for i in 0..clouds as u32 {
         let h = (i + 3).wrapping_mul(2654435761);
         let (cw, y) = (28 + (h >> 27) as i32 * 2, sky.y + 8 + ((h >> 16) % (sky.h as u32 / 3).max(1)) as i32);
@@ -626,9 +629,11 @@ fn draw(c: &mut Canvas, t: &mut Text, d: &Data, z: &Saziye, now: DateTime<Local>
             }
         }
     }
+    // gökteki yazılar gündüz koyulaşır; geçişte karışık ton bulanık kalıyordu, gök yeterince açılınca tek seferde döner
+    let ink = |night: u32, day: u32| if dl > 0.6 { day } else { night };
     let mh = pr.h * 30 / 100;
     let mr = R { y: pr.y + pr.h - mh, h: mh, ..pr };
-    city(c, mr, secs);
+    city(c, mr, secs, dl);
     mosque(c, mr);
     // tek panel: komşu alanlar 1 noktalık çizgiyi paylaşır
     for r in [pr, sz, we, cl, dt] { c.frame(R { w: r.w + 1, h: r.h + 1, ..r }, FRAME); }
@@ -641,7 +646,7 @@ fn draw(c: &mut Canvas, t: &mut Text, d: &Data, z: &Saziye, now: DateTime<Local>
     let th = if lines.is_empty() { 0 } else { 2 + 14 * lines.len() as i32 };
     matrix(c, if z.art.is_empty() { FACES[z.mood] } else { &z.art }, R { h: s.h - th, ..s });
     for (i, l) in lines.iter().enumerate() {
-        t.center(c, l, R { y: s.y + s.h - th + 2 + 14 * i as i32, h: 14, ..s }, 1, WHITE, PINK);
+        t.center(c, l, R { y: s.y + s.h - th + 2 + 14 * i as i32, h: 14, ..s }, 1, ink(WHITE, 0x3a1450), ink(PINK, 0x9a1a5c));
     }
 
     // --- namaz alanı ---
@@ -649,8 +654,8 @@ fn draw(c: &mut Canvas, t: &mut Text, d: &Data, z: &Saziye, now: DateTime<Local>
     let head = R { h: 14, ..p };
     if let Some(ps) = &d.prayers {
         let (ni, left) = next_prayer(&ps.mins, secs);
-        let x = t.draw(c, CITY, head.x, head.y, 1, 0xffb347, PINK);
-        t.draw(c, &format!("  {}: {}", UPPER[ni], hhmm(ps.mins[ni])), x, head.y, 1, CYAN, CYAN);
+        let x = t.draw(c, CITY, head.x, head.y, 1, ink(0xffb347, 0x9a4a00), ink(PINK, 0x9a1a5c));
+        t.draw(c, &format!("  {}: {}", UPPER[ni], hhmm(ps.mins[ni])), x, head.y, 1, ink(CYAN, 0x0a4a6e), ink(CYAN, 0x0a4a6e));
 
         let rh = ((p.h - 18) / 12).clamp(13, 16);
         let tw = NAMES.iter().map(|n| t.width(n, 1)).max().unwrap_or(0) + t.width("00:00", 1) + 16;
@@ -676,17 +681,17 @@ fn draw(c: &mut Canvas, t: &mut Text, d: &Data, z: &Saziye, now: DateTime<Local>
         let cr = R { x: tbl.x + tbl.w + 6, y: tbl.y, w: p.x + p.w - tbl.x - tbl.w - 6, h: tbl.h * 70 / 100 };
         let label = format!("{} KALAN", TO[ni]);
         let label = if t.width(&label, 1) > cr.w { TO[ni].to_string() } else { label };
-        t.center(c, &label, R { h: 12, ..cr }, 1, WHITE, 0xc0c8ff);
+        t.center(c, &label, R { h: 12, ..cr }, 1, ink(WHITE, 0x14204a), ink(0xc0c8ff, 0x2a3f80));
         let cd = dur(left);
         let k = t.fit("0:00:00", cr.w, cr.h - 16);
         let w = t.width(&cd, k);
-        t.draw(c, &cd, cr.x + (cr.w - w) / 2, cr.y + 16, k, 0x1980a9, 0xf38b94);
+        t.draw(c, &cd, cr.x + (cr.w - w) / 2, cr.y + 16, k, ink(0x1980a9, 0x0d3f6e), ink(0xf38b94, 0xa8344a));
         if ps.ramadan {
             let (lbl, l) = ramadan_left(&ps.mins, secs);
-            t.center(c, &format!("{lbl} {}", dur(l)), R { y: cr.y + 18 + CAP * k, h: 12, ..cr }, 1, YELLOW, YELLOW);
+            t.center(c, &format!("{lbl} {}", dur(l)), R { y: cr.y + 18 + CAP * k, h: 12, ..cr }, 1, ink(YELLOW, 0x7a4a00), ink(YELLOW, 0x7a4a00));
         }
     } else {
-        t.draw(c, &format!("{CITY}  VAKİTLER YÜKLENİYOR"), head.x, head.y, 1, CYAN, CYAN);
+        t.draw(c, &format!("{CITY}  VAKİTLER YÜKLENİYOR"), head.x, head.y, 1, ink(CYAN, 0x0a4a6e), ink(CYAN, 0x0a4a6e));
     }
 
     // --- hava alanı ---
@@ -699,13 +704,13 @@ fn draw(c: &mut Canvas, t: &mut Text, d: &Data, z: &Saziye, now: DateTime<Local>
         let tr = R { x: q.x + s, y: q.y, w: q.w - s, h: s };
         let k = t.fit(&temp, tr.w - 4, (tr.h - 16) * 16 / 12);
         let ty = tr.y + (tr.h - 16 - CAP * k) / 2;
-        t.center(c, CITY, R { y: ty, h: CAP, ..tr }, 1, CYAN, 0x3aa8ff);
-        t.center(c, &temp, R { y: ty + 16, h: CAP * k, ..tr }, k, WHITE, 0xb8c8ff);
+        t.center(c, CITY, R { y: ty, h: CAP, ..tr }, 1, ink(CYAN, 0x0a4a6e), ink(0x3aa8ff, 0x14306e));
+        t.center(c, &temp, R { y: ty + 16, h: CAP * k, ..tr }, k, ink(WHITE, 0x14204a), ink(0xb8c8ff, 0x2a3f80));
 
         let rest = R { y: q.y + s + 3, h: q.h - s - 3, ..q };
-        t.draw(c, desc(w.code), rest.x, rest.y, 1, 0x9cff57, YELLOW);
+        t.draw(c, desc(w.code), rest.x, rest.y, 1, ink(0x9cff57, 0x1f5a10), ink(YELLOW, 0x5a4a00));
         let by = rest.y + 15;
-        t.draw(c, &format!("Rüzgar {} km/s", w.wind.round() as i64), rest.x, by, 1, 0x9fb4ff, 0x9fb4ff);
+        t.draw(c, &format!("Rüzgar {} km/s", w.wind.round() as i64), rest.x, by, 1, ink(0x9fb4ff, 0x23306e), ink(0x9fb4ff, 0x23306e));
         let bars = R { y: by + 16, h: rest.y + rest.h - by - 16, ..rest };
         if !w.hourly.is_empty() && bars.h > 2 {
             let (lo, hi) = w.hourly.iter().fold((f64::MAX, f64::MIN), |(a, b), &v| (a.min(v), b.max(v)));
@@ -719,7 +724,7 @@ fn draw(c: &mut Canvas, t: &mut Text, d: &Data, z: &Saziye, now: DateTime<Local>
             }
         }
     } else {
-        t.center(c, "HAVA YÜKLENİYOR", q, 1, CYAN, CYAN);
+        t.center(c, "HAVA YÜKLENİYOR", q, 1, ink(CYAN, 0x0a4a6e), ink(CYAN, 0x0a4a6e));
     }
 
     // --- saat: rakamlar sabit genişlikte, saniye değişince titremesin ---
