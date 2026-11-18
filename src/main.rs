@@ -322,6 +322,71 @@ impl Text {
     }
 }
 
+/// Metni `w` genişliğe kelime kelime böler, en fazla `max` satır; sığmayan uzun kelime harften bölünür, fazlası atılır.
+fn wrap(s: &str, w: i32, max: usize, mut adv: impl FnMut(char) -> i32) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    let (mut cur, mut cw) = (String::new(), 0);
+    for word in s.split_whitespace() {
+        let ww: i32 = word.chars().map(&mut adv).sum();
+        let sp = if cur.is_empty() { 0 } else { adv(' ') };
+        if !cur.is_empty() && cw + sp + ww > w {
+            out.push(std::mem::take(&mut cur));
+            cw = 0;
+        } else if !cur.is_empty() {
+            cur.push(' ');
+            cw += sp;
+        }
+        for ch in word.chars() {
+            let a = adv(ch);
+            if cw + a > w && !cur.is_empty() {
+                out.push(std::mem::take(&mut cur));
+                cw = 0;
+            }
+            cur.push(ch);
+            cw += a;
+        }
+    }
+    if !cur.is_empty() { out.push(cur); }
+    out.truncate(max);
+    out
+}
+
+/// Caminin iki yanında aynı tonlarda apartmanlar; pencerelerin bir kısmı yanar, birkaç dakikada bir değişir.
+/// Ölçek ve merkez `mosque` ile aynı; cami üstüne çizildiği için arkada kalırlar.
+fn city(c: &mut Canvas, r: R, secs: u32) {
+    let u = (r.w / 114).min(r.h / 52).max(1);
+    let (cx, gy) = (r.x + r.w / 2, r.y + r.h);
+    let (wall, shade, roof, dark, lit) = (0x7a2266, 0x5a1a50, 0x29c6d6, 0x2a0d3a, [YELLOW, 0xffa3cf, 0x9ff6ff]);
+    let tick = secs / 300;
+    for side in [-1, 1] {
+        // caminin dış minaresinden (±56 birim) panelin kenarına kadar
+        let (mut x, mut i) = (58 * u, 0u32);
+        while x < r.w / 2 {
+            let h0 = (i + 7).wrapping_mul(2654435761) ^ if side < 0 { 0x9e37 } else { 0 };
+            let (bw, bh) = (12 + (h0 >> 27) as i32 % 8, 16 + (h0 >> 20) as i32 % 18);
+            let left0 = if side < 0 { cx - x - bw * u } else { cx + x };
+            // panel kenarında kırp (komşu alana taşmasın)
+            let left = left0.max(r.x + 1);
+            let w = (left0 + bw * u).min(r.x + r.w - 1) - left;
+            if w < 4 * u { break; }
+            let bw = w / u;
+            c.rect(left, gy - bh * u, w, bh * u, wall);
+            c.rect(left + w - 2 * u, gy - bh * u, 2 * u, bh * u, shade);
+            c.rect(left, gy - bh * u - u, w, u, roof);
+            // pencereler: 2x2 birim, 2 birim arayla
+            for wy in (3..bh - 2).step_by(4) {
+                for wx in (2..bw - 3).step_by(4) {
+                    let k = (h0 ^ (wy as u32 * 31 + wx as u32)).wrapping_mul(0x2c1b3c6d) ^ tick.wrapping_mul(0x9e3779b9);
+                    let col = if k >> 29 < 3 { lit[(k >> 26) as usize % 3] } else { dark };
+                    c.rect(left + wx * u, gy - (wy + 2) * u, 2 * u, 2 * u, col);
+                }
+            }
+            x += bw * u + u;
+            i += 1;
+        }
+    }
+}
+
 /// Piksel-art cami: `r`'nin tabanına oturur, yatayda ortalanır. Tasarım ızgarası 114x52 birim.
 fn mosque(c: &mut Canvas, r: R) {
     // [ana, ışık, gölge]
@@ -464,49 +529,119 @@ fn draw(c: &mut Canvas, t: &mut Text, d: &Data, z: &Saziye, now: DateTime<Local>
         let (x, y) = rest.split_v(50);
         (a, s, b, x, y)
     };
-    let secs = now.num_seconds_from_midnight();
+    let mut secs = now.num_seconds_from_midnight();
+    // deneme: PANO_DENE="kod,dakika" havayı ve saati sabitler (ör. "3,720" = kapalı, 12:00)
+    let dene = std::env::var("PANO_DENE").ok().and_then(|v| { let (a, b) = v.split_once(',')?; Some((a.parse::<i64>().ok()?, b.parse::<u32>().ok()?)) });
+    if let Some((_, m)) = dene { secs = m * 60 + secs % 60; }
 
     // --- gökyüzü: namaz, şaziye ve hava alanlarının ortak zemini ---
+    // gündüzlük: güneş..akşam vakti arası 1, 40 dk'lık geçişle; vakit yoksa havanın is_day'i
+    let code = dene.map_or(d.weather.as_ref().map_or(0, |w| w.code), |(k, _)| k);
+    let dl = match &d.prayers {
+        Some(ps) => {
+            let m = secs as f32 / 60.0;
+            let ramp = |a: f32| ((m - a) / 40.0 + 0.5).clamp(0.0, 1.0);
+            ramp(ps.mins[1] as f32).min(1.0 - ramp(ps.mins[4] as f32))
+        }
+        None => if d.weather.as_ref().is_some_and(|w| w.day) { 1.0 } else { 0.0 },
+    };
+    let gray = code >= 3; // kapalı, sis, yağış
+    let wet = matches!(code, 51..=67 | 80..=82 | 95..);
+    let snow = matches!(code, 71..=77 | 85 | 86);
+    let (day_top, day_bot) = if gray { (0x3c4a68, 0x7a88a2) } else { (0x2560b4, 0x6aa2dc) };
     let sky = R { h: we.y + we.h, ..full };
-    let sky_col = |y: i32| mix(0x0a0b26, 0x3b1658, y as f32 / sky.h as f32);
+    let sky_col = |y: i32| {
+        let t = y as f32 / sky.h as f32;
+        let base = mix(mix(0x0a0b26, 0x3b1658, t), mix(day_top, day_bot, t), dl);
+        // gün doğumu/batımı: geçişin ortasında ufuk turuncuya çalar
+        let tw = 1.0 - (2.0 * dl - 1.0).abs();
+        mix(base, if gray { 0xa07888 } else { 0xff8a5c }, 0.6 * tw * t * t)
+    };
     for y in 0..sky.h { c.rect(sky.x, y, sky.w, 1, sky_col(y)); }
-    // silik "dijital yağmur" sütunları: saniyede 2 nokta aşağı kayar
-    for i in 0..(sky.w / 10) as u32 {
-        let h = (i + 1).wrapping_mul(2654435761);
-        let (x, len) = (i as i32 * 10 + (h >> 28) as i32 % 10, 10 + (h >> 20) as i32 % 24);
-        let head = ((h >> 8).wrapping_add(secs * 2) % (sky.h + len) as u32) as i32;
-        for j in (0..len).step_by(2) {
-            let y = head - j;
-            if y >= 0 && y < sky.h {
-                c.rect(x, y, 1, 1, mix(sky_col(y), if h & 1 == 0 { CYAN } else { PINK }, 0.3 * (1.0 - j as f32 / len as f32)));
+    // güneş: doğudan batıya yay çizer (sadece açık/az bulutlu gündüz)
+    if let (Some(ps), true) = (&d.prayers, dl > 0.0 && code <= 2) {
+        let (a, b) = (ps.mins[1] as f32 * 60.0, ps.mins[4] as f32 * 60.0);
+        let p = ((secs as f32 - a) / (b - a)).clamp(0.0, 1.0);
+        let (sx, sy) = (sky.x + (sky.w as f32 * (0.06 + 0.88 * p)) as i32, sky.y + sky.h / 2 - ((p * std::f32::consts::PI).sin() * sky.h as f32 * 0.4) as i32);
+        let glow = mix(sky_col(sy), 0xffe9a8, 0.35 * dl);
+        c.circle(sx, sy, 13, glow);
+        c.circle(sx, sy, 9, mix(sky_col(sy), 0xffa62b, dl));
+        c.circle(sx, sy, 7, mix(sky_col(sy), YELLOW, dl));
+    }
+    if dl < 1.0 && !wet && !snow {
+        // gece: silik "dijital yağmur" sütunları, saniyede 2 nokta aşağı kayar; gündüze doğru söner
+        for i in 0..(sky.w / 10) as u32 {
+            let h = (i + 1).wrapping_mul(2654435761);
+            let (x, len) = (i as i32 * 10 + (h >> 28) as i32 % 10, 10 + (h >> 20) as i32 % 24);
+            let head = ((h >> 8).wrapping_add(secs * 2) % (sky.h + len) as u32) as i32;
+            for j in (0..len).step_by(2) {
+                let y = head - j;
+                if y >= 0 && y < sky.h {
+                    c.rect(x, y, 1, 1, mix(sky_col(y), if h & 1 == 0 { CYAN } else { PINK }, 0.3 * (1.0 - dl) * (1.0 - j as f32 / len as f32)));
+                }
             }
         }
     }
-    for i in 0..(sky.w * sky.h / 250) as u32 {
-        let mut h = i.wrapping_mul(2654435761);
-        h ^= h >> 15;
-        h = h.wrapping_mul(0x2c1b3c6d);
-        h ^= h >> 12;
-        let x = sky.x + (h % sky.w as u32) as i32;
-        let y = sky.y + ((h >> 12) % (sky.h as u32 * 2 / 3).max(1)) as i32;
-        let col = if (h >> 5).wrapping_add(secs) % 7 == 0 { 0x3a3a60 } else { [CYAN, PINK, WHITE, 0x8a7aff][(h & 3) as usize] };
-        c.rect(x, y, 1, 1, col);
+    if dl < 1.0 {
+        // yıldızlar: bulut arttıkça azalır
+        let n = sky.w * sky.h / if gray { 900 } else if code > 0 { 450 } else { 250 };
+        for i in 0..n as u32 {
+            let mut h = i.wrapping_mul(2654435761);
+            h ^= h >> 15;
+            h = h.wrapping_mul(0x2c1b3c6d);
+            h ^= h >> 12;
+            let x = sky.x + (h % sky.w as u32) as i32;
+            let y = sky.y + ((h >> 12) % (sky.h as u32 * 2 / 3).max(1)) as i32;
+            let col = if (h >> 5).wrapping_add(secs) % 7 == 0 { 0x3a3a60 } else { [CYAN, PINK, WHITE, 0x8a7aff][(h & 3) as usize] };
+            c.rect(x, y, 1, 1, mix(col, sky_col(y), dl));
+        }
+    }
+    // bulutlar: hava koduna göre sayı ve renk, saniyede 1 nokta (kapalıda 2) sağa kayar
+    let clouds = match code { 0 => 0, 1 => 2, 2 => 4, 3 | 45 | 48 => 7, _ => 6 };
+    let (lit, shade) = if wet || snow { (0x8f98ac, 0x646e86) } else if gray { (0xc4ccda, 0x96a0b6) } else { (0xf2f7ff, 0xc6d4ea) };
+    for i in 0..clouds as u32 {
+        let h = (i + 3).wrapping_mul(2654435761);
+        let (cw, y) = (28 + (h >> 27) as i32 * 2, sky.y + 8 + ((h >> 16) % (sky.h as u32 / 3).max(1)) as i32);
+        let speed = if gray { 2 } else { 1 } + (h & 1);
+        let x = sky.x - cw + ((h >> 4).wrapping_add(secs * speed) % (sky.w + 2 * cw) as u32) as i32;
+        let (top, bot) = (mix(sky_col(y), lit, 0.15 + 0.75 * dl), mix(sky_col(y), shade, 0.15 + 0.75 * dl));
+        for (col, o) in [(bot, 2), (top, 0)] {
+            c.circle(x + cw / 4, y + 4 + o, cw / 5, col);
+            c.circle(x + cw / 2, y + o, cw / 4, col);
+            c.circle(x + cw * 3 / 4, y + 5 + o, cw / 6, col);
+            c.rect(x, y + 6 + o, cw, cw / 6, col);
+        }
+    }
+    // yağmur / kar: her kare yeni konum (1 fps), yağmur eğik çizgi, kar nokta
+    if wet || snow {
+        let n = sky.w * sky.h / if matches!(code, 51..=57) { 600 } else { 300 };
+        for i in 0..n as u32 {
+            let h = (i + 1).wrapping_mul(2654435761) ^ secs.wrapping_mul(0x9e3779b9);
+            let h = h ^ (h >> 13);
+            let (x, y) = (sky.x + (h % sky.w as u32) as i32, sky.y + ((h >> 11) % sky.h as u32) as i32);
+            if snow {
+                c.rect(x, y, 1, 1, WHITE);
+            } else {
+                for k in 0..3 { c.rect(x - k / 2, y + k, 1, 1, mix(sky_col(y), 0x7fbfff, 0.7)); }
+            }
+        }
     }
     let mh = pr.h * 30 / 100;
-    mosque(c, R { y: pr.y + pr.h - mh, h: mh, ..pr });
+    let mr = R { y: pr.y + pr.h - mh, h: mh, ..pr };
+    city(c, mr, secs);
+    mosque(c, mr);
     // tek panel: komşu alanlar 1 noktalık çizgiyi paylaşır
     for r in [pr, sz, we, cl, dt] { c.frame(R { w: r.w + 1, h: r.h + 1, ..r }, FRAME); }
     c.frame(full, FRAME);
 
     // --- şaziye alanı: piksel matrisi + altında yazı ---
     let s = sz.inset(4);
-    let th = if z.text.is_empty() { 0 } else { 16 };
+    // yazı kelime sınırından en fazla 3 satıra bölünür, matris kalan yüksekliğe sığar
+    let lines = wrap(&z.text, s.w, 3, |ch| t.adv(ch));
+    let th = if lines.is_empty() { 0 } else { 2 + 14 * lines.len() as i32 };
     matrix(c, if z.art.is_empty() { FACES[z.mood] } else { &z.art }, R { h: s.h - th, ..s });
-    if th > 0 {
-        // genişliğe sığan kısmı kadar
-        let mut w = 0;
-        let end = z.text.char_indices().find(|&(_, ch)| { w += t.adv(ch); w > s.w }).map_or(z.text.len(), |(i, _)| i);
-        t.center(c, &z.text[..end], R { y: s.y + s.h - 14, h: 14, ..s }, 1, WHITE, PINK);
+    for (i, l) in lines.iter().enumerate() {
+        t.center(c, l, R { y: s.y + s.h - th + 2 + 14 * i as i32, h: 14, ..s }, 1, WHITE, PINK);
     }
 
     // --- namaz alanı ---
@@ -772,6 +907,15 @@ mod tests {
         assert_eq!(next_prayer(&m, 1166 * 60 + 1), (0, 379 * 60 + 86400 - 1166 * 60 - 1));
         assert_eq!(ramadan_left(&m, 600 * 60).0, "İFTARA");
         assert_eq!(ramadan_left(&m, 1100 * 60), ("SAHURA", 379 * 60 + 86400 - 1100 * 60));
+    }
+
+    #[test]
+    fn saziye_wrap() {
+        let a = |_| 1; // her harf 1 birim
+        assert_eq!(wrap("Artık daha sık buradayım", 10, 3, a), ["Artık daha", "sık", "buradayım"]);
+        assert_eq!(wrap("abcdefghijkl", 5, 3, a), ["abcde", "fghij", "kl"]);
+        assert_eq!(wrap("a b c d", 1, 3, a), ["a", "b", "c"]);
+        assert!(wrap("", 10, 3, a).is_empty());
     }
 
     #[test]
