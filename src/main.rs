@@ -312,13 +312,21 @@ struct Text {
 struct Cam { r: R, clip: Option<R>, kenar: u32, yaricap: f32, parlak: bool }
 
 /// Kayıtlı yazı: canvas koordinatında piksel kutusu (x, y büyük harf üstü, w genişlik) ve çizim ayarları.
-struct Yazi { s: String, x: i32, y: i32, w: i32, k: i32, top: u32, bot: u32, golge: Option<u32>, clip: Option<R>, hiza: u8, parilti: bool }
+struct Yazi { s: String, x: i32, y: i32, w: i32, k: i32, top: u32, bot: u32, golge: Option<u32>, clip: Option<R>, hiza: u8, parilti: bool, ikon: u8 }
 
 impl Text {
     fn yeni(font: fontdue::Font) -> Text { Text { font, cache: HashMap::new(), golge: None, kayit: None, camlar: vec![], ortu: None, hiza: 0, parilti: false } }
     /// Cam panelin kenarı: kayıtta ekran çözünürlüğünde yuvarlak köşe + ince kenar (+ üst parlaklık), yoksa piksel çerçeve.
     fn cam(&mut self, c: &mut Canvas, r: R, kenar: u32, yaricap: f32, parlak: bool) {
         if self.kayit.is_some() { self.camlar.push(Cam { r, clip: c.clip, kenar, yaricap, parlak }) } else { c.frame(r, kenar) }
+    }
+    /// Kayıtta (gerçekçi tema) r kutusuna ikon kaydeder, `yazilar` ekran çözünürlüğünde basar. tur 1: emoji (s emoji,
+    /// bayrak gölge), tur 2: efektli piksel ikon (s `ikon_dizi`, bayrak gece). Kayıtta k kutunun yüksekliği, golge bayrak.
+    /// Kayıt yoksa ya da emoji fontu çizilemiyorsa false: çağıran piksel ikonu canvas'a çizer.
+    fn kaydet_ikon(&mut self, c: &Canvas, s: String, r: R, bayrak: bool, tur: u8) -> bool {
+        let Some(l) = self.kayit.as_mut().filter(|_| tur != 1 || emoji_var()) else { return false };
+        l.push(Yazi { s, x: r.x, y: r.y, w: r.w, k: r.h, top: 0, bot: 0, golge: bayrak.then_some(0), clip: c.clip, hiza: 0, parilti: false, ikon: tur });
+        true
     }
     /// Bir sonraki draw'ı geçici hizayla çağırır.
     fn hizali(&mut self, hiza: u8, c: &mut Canvas, s: &str, x: i32, y: i32, k: i32, top: u32, bot: u32) -> i32 {
@@ -341,7 +349,7 @@ impl Text {
         if self.kayit.is_some() {
             let w = self.width(s, k);
             let golge = golge.or((k >= 2).then_some(0x50_000000));
-            let y_ = Yazi { s: s.to_string(), x, y, w, k, top, bot, golge, clip: c.clip, hiza: self.hiza, parilti: self.parilti };
+            let y_ = Yazi { s: s.to_string(), x, y, w, k, top, bot, golge, clip: c.clip, hiza: self.hiza, parilti: self.parilti, ikon: 0 };
             self.kayit.as_mut().unwrap().push(y_);
             return x + w;
         }
@@ -384,13 +392,14 @@ struct Yazici {
     pcap: f32, // Pixellari'de büyük harf yüksekliği (nokta, PX'te)
     cache: HashMap<(char, u32), (fontdue::Metrics, Vec<u8>, Vec<u8>, usize)>, // (metrik, kaplama, gölge bulanığı, bulanık payı)
     hale: HashMap<(char, u32), (Vec<u8>, usize)>, // neon hâlesi: geniş bulanık, yalnız parıltılı yazılarda, glif başına bir kez
+    ikonlar: Vec<(String, u32, bool, Option<Vec<u32>>)>, // (ikon, ekran px, bayrak, premultiplied ARGB), en çok 32; tema 0'da Yazici'yle bırakılır
 }
 
 impl Yazici {
     fn yukle(piksel: &fontdue::Font) -> Yazici {
         let font = fontdue::Font::from_bytes(RUSSO, Default::default()).expect("RussoOne-Regular.ttf");
         let oran = font.metrics('H', 100.0).height as f32 / 100.0;
-        Yazici { font, oran, pcap: piksel.metrics('H', PX).height as f32, cache: HashMap::new(), hale: HashMap::new() }
+        Yazici { font, oran, pcap: piksel.metrics('H', PX).height as f32, cache: HashMap::new(), hale: HashMap::new(), ikonlar: vec![] }
     }
 
     fn glyph(&mut self, ch: char, px: u32) -> &(fontdue::Metrics, Vec<u8>, Vec<u8>, usize) {
@@ -529,15 +538,37 @@ fn yazilar(o: &mut [u32], ow: i32, oh: i32, y: &mut Yazici, l: &[Yazi], dot: i32
     let ekran = |x: i32, yy: i32| (x * dot - kay.0, yy * dot - kay.1);
     for (n, t) in l.iter().enumerate() {
         let (bx, by) = ekran(t.x, t.y);
-        let (bw, bh) = (t.w * dot, 16 * t.k * dot);
+        // ikonda k kutu yüksekliği; piksel ikonun hâlesi kutudan ikon_pay kadar taşar
+        let (bw, bh) = (t.w * dot, if t.ikon > 0 { t.k } else { 16 * t.k } * dot);
+        let ipx = bw.min(bh).max(1) as usize;
         // kırpma: r ∩ clip ∩ ekran (gölge/parıltı kutudan biraz taşabilir, payı var)
-        let pay = 6 * t.k * dot;
+        let pay = match t.ikon { 0 => 6 * t.k * dot, 1 => 0, _ => ikon_pay(ipx) as i32 };
         let mut k = [r[0].max(0).max(bx - pay), r[1].max(0).max(by - pay), r[2].min(ow).min(bx + bw + pay), r[3].min(oh).min(by + bh + pay)];
         if let Some(c) = t.clip {
             let (x0, y0) = ekran(c.x, c.y);
             k = [k[0].max(x0), k[1].max(y0), k[2].min(x0 + c.w * dot), k[3].min(y0 + c.h * dot)];
         }
         if k[0] >= k[2] || k[1] >= k[3] { continue; }
+        if t.ikon > 0 {
+            // ikon: kutuda ortalı kare (+ hâle payı), ekran boyutunda bir kez çizilip önbellekten basılır
+            let (gx, gy) = (bx + (bw - ipx as i32) / 2 - pay, by + (bh - ipx as i32) / 2 - pay);
+            let (ipx32, bayrak) = (ipx as u32, t.golge.is_some());
+            let bul = |l: &[(String, u32, bool, Option<Vec<u32>>)]| l.iter().position(|e| e.0 == t.s && e.1 == ipx32 && e.2 == bayrak);
+            let i = match bul(&y.ikonlar) {
+                Some(i) => i,
+                None => {
+                    // boy değişimleri (ekran, menü) birikmesin
+                    if y.ikonlar.len() >= 32 { y.ikonlar.clear(); bellek_birak(); }
+                    let b = if t.ikon == 1 { emoji_ciz(&t.s, ipx, bayrak) } else { Some(piksel_ikon(&t.s, ipx, bayrak)) };
+                    y.ikonlar.push((t.s.clone(), ipx32, bayrak, b));
+                    y.ikonlar.len() - 1
+                }
+            };
+            if let Some(b) = &y.ikonlar[i].3 {
+                for k in disla(k, ortu.filter(|o| n < o.1).map(|o| o.0)) { bas_emoji(o, ow, k, b, ipx + 2 * pay as usize, gx, gy); }
+            }
+            continue;
+        }
         // boy: büyük harf yüksekliği piksel fonttakiyle aynı, kutuya sığmazsa küçülür
         let cap = y.pcap * (t.k * dot) as f32;
         let mut px = (cap / y.oran).round().max(6.0) as u32;
@@ -557,7 +588,9 @@ fn yazilar(o: &mut [u32], ow: i32, oh: i32, y: &mut Yazici, l: &[Yazi], dot: i32
             // önce önbelleğe al, sonra iki alanı birlikte salt okunur kullan
             if t.parilti { y.hale(ch, px); } else { y.glyph(ch, px); }
             let Some((m, b, bl, rr)) = y.cache.get(&(ch, px)) else { continue };
-            let (gx, gy) = (pen.round() as i32 + m.xmin, taban - m.ymin - m.height as i32);
+            // ':' Russo One'da tabana yakın: büyük harf yüksekliğinin dikey ortasına (piksel fonttaki gibi); hâle ve gölge de onunla
+            let gy = if ch == ':' { ((ust + taban as f32 - m.height as f32) / 2.0).round() as i32 } else { taban - m.ymin - m.height as i32 };
+            let gx = pen.round() as i32 + m.xmin;
             pen += m.advance_width;
             if m.width == 0 { continue; }
             if let Some((hb, hp)) = y.hale.get(&(ch, px)).filter(|_| t.parilti) {
@@ -570,6 +603,162 @@ fn yazilar(o: &mut [u32], ow: i32, oh: i32, y: &mut Yazici, l: &[Yazi], dot: i32
             bas(o, ow, k, b, m.width, gx, gy, &renk, 255);
         }
         }
+    }
+}
+
+/// Premultiplied ARGB bitmap'i (bw genişlik) ekran tamponuna gx,gy'ye, kırpma kutusu k içinde alfa karışımıyla basar.
+fn bas_emoji(o: &mut [u32], ow: i32, k: [i32; 4], bmp: &[u32], bw: usize, gx: i32, gy: i32) {
+    let bh = (bmp.len() / bw) as i32;
+    for yy in gy.max(k[1])..(gy + bh).min(k[3]) {
+        let satir = &bmp[(yy - gy) as usize * bw..][..bw];
+        for xx in gx.max(k[0])..(gx + bw as i32).min(k[2]) {
+            let s = satir[(xx - gx) as usize];
+            let a = s >> 24;
+            if a == 0 { continue; }
+            let d = &mut o[(yy * ow + xx) as usize];
+            let ch = |sh: u32| ((s >> sh & 255) + (*d >> sh & 255) * (255 - a) / 255).min(255) << sh;
+            *d = ch(16) | ch(8) | ch(0);
+        }
+    }
+}
+
+/// Piksel ikon hâlesinin kutudan taşma payı (ekran px).
+fn ikon_pay(px: usize) -> usize { 2 * (px / 24).max(2) }
+
+/// Kart ikonu, gerçekçi tema: 12x12 piksel ikonu (s: `ikon_dizi`) px boyutunda net (en yakın komşu) büyütür; her
+/// hücrenin üst satırı açık (LED parlaklığı), arkada ikonun kendi renginde ince yumuşak hâle (gece daha belirgin),
+/// altta hafif gölge. Çıktı (px + 2 pay)² premultiplied ARGB.
+fn piksel_ikon(s: &str, px: usize, gece: bool) -> Vec<u32> {
+    let (r, p) = ((px / 24).max(2), ikon_pay(px));
+    let w = px + 2 * p;
+    let h: Vec<char> = s.chars().collect();
+    let mut ikon = vec![0u32; px * px]; // opak ya da boş: kanallar zaten premultiplied
+    for y in 0..px {
+        let cy = y * 12 / px;
+        let ust = y == 0 || (y - 1) * 12 / px != cy;
+        for x in 0..px {
+            if let Some(col) = h.get(cy * 12 + x * 12 / px).copied().and_then(pal) {
+                ikon[y * px + x] = 0xff00_0000 | if ust { mix(col, WHITE, 0.35) } else { col };
+            }
+        }
+    }
+    let m = fontdue::Metrics { width: px, height: px, ..Default::default() };
+    let kanal = |sh: u32| bulanik(&m, &ikon.iter().map(|&q| (q >> sh & 255) as u8).collect::<Vec<_>>(), r);
+    let hale = [kanal(24), kanal(16), kanal(8), kanal(0)];
+    let (guc, ofs) = (if gece { 150 } else { 70 }, (px / 40).max(1));
+    let mut out = vec![0u32; w * w];
+    for y in 0..w {
+        for x in 0..w {
+            let i = y * w + x;
+            if x >= p && y >= p && x < p + px && y < p + px && ikon[(y - p) * px + x - p] != 0 { out[i] = ikon[(y - p) * px + x - p]; continue; }
+            // gölge (alfa bulanığı sağ-alta kayık, siyah), üstünde hâle
+            let sa = if x >= ofs && y >= ofs { hale[0][(y - ofs) * w + x - ofs] as u32 * 100 / 255 } else { 0 };
+            let hq = hale.each_ref().map(|c| c[i] as u32 * guc / 255);
+            let a = hq[0] + sa * (255 - hq[0]) / 255;
+            out[i] = a << 24 | hq[1] << 16 | hq[2] << 8 | hq[3];
+        }
+    }
+    out
+}
+
+#[repr(C)] #[derive(Clone, Copy)] struct CGPoint { x: f64, y: f64 }
+#[repr(C)] #[derive(Clone, Copy)] struct CGSize { w: f64, h: f64 }
+#[repr(C)] #[derive(Clone, Copy)] struct CGRect { o: CGPoint, s: CGSize }
+
+/// Gerçekçi temanın ikonları: macOS'un Apple Color Emoji fontundan çalışma anında px×px premultiplied ARGB (0xAARRGGBB)
+/// bitmap'e çizer, görsel gömülmez. İki emoji verilirse bileşim: ilki sol üstte küçük, ikincisi sağ altta önde (🌙☁️).
+/// golge: hafif yumuşak gölge. Font, glif ya da bağlam yoksa veya çizim boşsa None.
+fn emoji_ciz(s: &str, px: usize, golge: bool) -> Option<Vec<u32>> {
+    use std::ffi::c_void;
+    type P = *const c_void;
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFStringCreateWithBytes(a: P, b: *const u8, n: isize, enc: u32, ext: u8) -> P;
+        fn CFEqual(a: P, b: P) -> u8;
+        fn CFRelease(p: P);
+    }
+    #[link(name = "CoreText", kind = "framework")]
+    unsafe extern "C" {
+        fn CTFontCreateWithName(name: P, size: f64, m: P) -> P;
+        fn CTFontCopyPostScriptName(f: P) -> P;
+        fn CTFontGetGlyphsForCharacters(f: P, c: *const u16, g: *mut u16, n: isize) -> bool;
+        fn CTFontGetBoundingRectsForGlyphs(f: P, o: u32, g: *const u16, r: *mut CGRect, n: isize) -> CGRect;
+        fn CTFontDrawGlyphs(f: P, g: *const u16, p: *const CGPoint, n: usize, ctx: P);
+    }
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        static kCGColorSpaceSRGB: P;
+        fn CGColorSpaceCreateWithName(n: P) -> P;
+        fn CGBitmapContextCreate(d: *mut c_void, w: usize, h: usize, bpc: usize, bpr: usize, cs: P, info: u32) -> P;
+        fn CGContextSetShadow(ctx: P, o: CGSize, blur: f64);
+    }
+    let parca: Vec<char> = s.chars().filter(|&c| c != '\u{fe0f}').collect();
+    // (merkez x, merkez y alttan, boy) px oranında
+    let yer: &[(f64, f64, f64)] = if parca.len() == 2 { &[(0.38, 0.64, 0.6), (0.57, 0.40, 0.72)] } else { &[(0.5, 0.5, 0.86)] };
+    if parca.len() != yer.len() || px == 0 { return None; }
+    let mut buf = vec![0u32; px * px];
+    let pxf = px as f64;
+    let ad = b"AppleColorEmoji";
+    unsafe {
+        let birak = |p: P| if !p.is_null() { CFRelease(p) };
+        let isim = CFStringCreateWithBytes(std::ptr::null(), ad.as_ptr(), ad.len() as isize, 0x0800_0100, 0);
+        let cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        // premultiplied first + 32 bit little endian: bellekte BGRA, u32 olarak 0xAARRGGBB
+        let ctx = if cs.is_null() { std::ptr::null() } else { CGBitmapContextCreate(buf.as_mut_ptr().cast(), px, px, 8, px * 4, cs, 2 | 2 << 12) };
+        let mut ok = !isim.is_null() && !ctx.is_null();
+        if ok && golge { CGContextSetShadow(ctx, CGSize { w: 0.0, h: -pxf * 0.025 }, pxf * 0.05); }
+        for (&ch, &(cx, cy, boy)) in parca.iter().zip(yer) {
+            if !ok { break; }
+            let mut u = [0u16; 2];
+            let n = ch.encode_utf16(&mut u).len() as isize;
+            let mut g = [0u16; 2];
+            // boy: 100 punto ölçüp kutuya sığdır; font yoksa CoreText başka font döner, adı tutmazsa vazgeç
+            let f = CTFontCreateWithName(isim, 100.0, std::ptr::null());
+            let fad = if f.is_null() { std::ptr::null() } else { CTFontCopyPostScriptName(f) };
+            ok = !fad.is_null() && CFEqual(fad, isim) != 0 && CTFontGetGlyphsForCharacters(f, u.as_ptr(), g.as_mut_ptr(), n);
+            birak(fad);
+            let mut b = CGRect { o: CGPoint { x: 0.0, y: 0.0 }, s: CGSize { w: 0.0, h: 0.0 } };
+            if ok { CTFontGetBoundingRectsForGlyphs(f, 0, g.as_ptr(), &mut b, 1); }
+            birak(f);
+            ok = ok && b.s.w > 0.0 && b.s.h > 0.0;
+            if !ok { break; }
+            let f = CTFontCreateWithName(isim, 100.0 * boy * pxf / b.s.w.max(b.s.h), std::ptr::null());
+            if f.is_null() { ok = false; break; }
+            CTFontGetBoundingRectsForGlyphs(f, 0, g.as_ptr(), &mut b, 1);
+            let p = CGPoint { x: cx * pxf - b.o.x - b.s.w / 2.0, y: cy * pxf - b.o.y - b.s.h / 2.0 };
+            CTFontDrawGlyphs(f, g.as_ptr(), &p, 1, ctx);
+            birak(f);
+        }
+        birak(ctx);
+        birak(cs);
+        birak(isim);
+        (ok && buf.iter().any(|&p| p >> 24 > 0)).then_some(buf)
+    }
+}
+
+/// Hava emojilerinin hepsi bu makinede çizilebiliyor mu (süreçte bir kez denenir); biri bile çizilemezse hava kutusu boş
+/// kalmasın diye gerçekçi tema piksel `icon()`'u kullanır.
+fn emoji_var() -> bool {
+    static VAR: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *VAR.get_or_init(|| HAVA_KODLARI.iter().all(|&k| [false, true].iter().all(|&g| emoji_ciz(hava_emoji(k, g), 16, false).is_some())))
+}
+
+/// hava_emoji'nin her dalına düşen birer kod.
+const HAVA_KODLARI: [i64; 9] = [0, 1, 2, 3, 45, 61, 63, 71, 95];
+
+/// Hava kodunun emojisi (gerçekçi tema); gece açık/az bulutlu ay, parçalı bulutta ay + bulut bileşimi.
+/// Sis bulut: 🌫️ fontta gri kare, panoda leke gibi duruyor.
+fn hava_emoji(code: i64, gun: bool) -> &'static str {
+    match code {
+        0 | 1 if !gun => "🌙",
+        0 => "☀️",
+        1 => "🌤️",
+        2 => if gun { "⛅" } else { "🌙☁️" },
+        51 | 53 | 61 | 80 if gun => "🌦️", // hafif yağış: güneş arkada
+        51..=67 | 80..=82 => "🌧️",
+        71..=77 | 85 | 86 => "🌨️",
+        95.. => "⛈️",
+        _ => "☁️",
     }
 }
 
@@ -700,13 +889,15 @@ fn kart_zamani(ms: i64, n: usize) -> (usize, f32) {
     (i, x * x * (3.0 - 2.0 * x)) // yumuşak başla/bitir
 }
 
+/// İkonun 144 pal() harfi, satır satır; gece kalp mora döner.
+fn ikon_dizi(rows: &[&str; 12], gece: bool) -> String {
+    let kalp = gece && rows[1] == IKON_KALP[1];
+    rows.concat().chars().map(|ch| if kalp && ch == 'P' { 'M' } else { ch }).collect()
+}
+
 fn ikon(c: &mut Canvas, rows: &[&str; 12], x: i32, y: i32, k: i32, gece: bool) {
-    for (yy, row) in rows.iter().enumerate() {
-        for (xx, ch) in row.chars().enumerate() {
-            // gece kalp mora döner
-            let ch = if gece && ch == 'P' && rows[1] == IKON_KALP[1] { 'M' } else { ch };
-            if let Some(col) = pal(ch) { c.rect(x + xx as i32 * k, y + yy as i32 * k, k, k, col); }
-        }
+    for (i, ch) in ikon_dizi(rows, gece).chars().enumerate() {
+        if let Some(col) = pal(ch) { c.rect(x + (i % 12) as i32 * k, y + (i / 12) as i32 * k, k, k, col); }
     }
 }
 
@@ -764,7 +955,9 @@ fn kart(c: &mut Canvas, t: &mut Text, k: &Kart, r: R, gun: bool, now: DateTime<L
     let ix = r.x + (r.w - 12 * ik) / 2;
     // ikon zıplar: kart başına bir kez yumuşak bir hop
     let hop = (((now.timestamp_millis() % KART_MS) as f32 / 400.0).min(std::f32::consts::PI)).sin();
-    ikon(c, k.ikon, ix, iy - (hop * 3.0) as i32, ik, !gun);
+    // gerçekçi temada ekran çözünürlüğünde hâleli piksel ikon, piksel temada canvas'a
+    let iky = iy - (hop * 3.0) as i32;
+    if !t.kaydet_ikon(c, ikon_dizi(k.ikon, !gun), R { x: ix, y: iky, w: 12 * ik, h: 12 * ik }, !gun, 2) { ikon(c, k.ikon, ix, iky, ik, !gun); }
     if !gun {
         // gece: ikonun çevresinde göz kırpan yıldızlar
         let sn = now.timestamp() as i32;
@@ -1264,7 +1457,8 @@ fn draw(c: &mut Canvas, t: &mut Text, d: &Data, z: Option<&Saziye>, now: DateTim
     let q = we.inset(4);
     if let Some(w) = &d.weather {
         let s = (q.h * 52 / 100).min(q.w * 42 / 100);
-        icon(c, R { x: q.x, y: q.y, w: s, h: s }, code, if hiz.is_some() || dene.is_some() { dl > 0.5 } else { w.day }, if gercek { FOTO } else { sky_col(q.y + s / 2) });
+        let (ir, gun) = (R { x: q.x, y: q.y, w: s, h: s }, if hiz.is_some() || dene.is_some() { dl > 0.5 } else { w.day });
+        if !t.kaydet_ikon(c, hava_emoji(code, gun).into(), ir, true, 1) { icon(c, ir, code, gun, if gercek { FOTO } else { sky_col(q.y + s / 2) }); }
         // ikonun sağı: şehir, altında sıcaklık
         let temp = format!("{}°C", w.temp.round() as i64);
         let tr = R { x: q.x + s, y: q.y, w: q.w - s, h: s };
@@ -2514,6 +2708,26 @@ mod tests {
         // gömülü Russo One: Türkçe harfler, derece ve euro eksiksiz
         let y = Yazici::yukle(&p.font);
         assert!("İıŞşĞğÜüÖöÇç°0123456789:'/$€%".chars().all(|ch| y.font.lookup_glyph_index(ch) != 0));
+    }
+
+    #[test]
+    fn emoji() {
+        // macOS: 64 px uğur böceği boş değil, yarı/tam saydam pikselleri ve kırmızısı var; bileşim de çizilir
+        let b = emoji_ciz("🐞", 64, false).expect("Apple Color Emoji");
+        assert_eq!(b.len(), 64 * 64);
+        assert!(b.iter().any(|&p| p >> 24 == 255 && (p >> 16 & 255) > 150 && (p & 255) < 100));
+        assert!(b.iter().any(|&p| p >> 24 == 0));
+        assert!(emoji_ciz("🌙☁️", 48, true).is_some());
+        assert!(emoji_ciz("", 48, false).is_none());
+        for code in HAVA_KODLARI { for gun in [false, true] { assert!(emoji_ciz(hava_emoji(code, gun), 32, true).is_some(), "{code} {gun}"); } }
+        assert!(emoji_var());
+        // efektli piksel ikon: boyut payla, ikon pikseli opak, kutunun dışında yarı saydam hâle
+        let (px, p) = (48, ikon_pay(48));
+        let b = piksel_ikon(&ikon_dizi(&IKON_BOCEK, true), px, true);
+        let w = px + 2 * p;
+        assert_eq!(b.len(), w * w);
+        assert_eq!(b[(p + 5 * 4 + 1) * w + p + 1 * 4 + 1] >> 24, 255); // satır 5 "R"
+        assert!((0..w).any(|x| (1..255).contains(&(b[(p / 2) * w + x] >> 24))));
     }
 
     #[test]
