@@ -1739,11 +1739,9 @@ fn draw(c: &mut Canvas, t: &mut Text, d: &Data, z: Option<&Saziye>, now: DateTim
         let q = ust.inset(DOLGU);
         let (s1, s2) = q.split_v(50);
         let date = format!("{} {} {}", now.day(), MONTHS[now.month0() as usize], now.year());
-        let dw = t.width(&date, 1);
         let ty = s1.y + (s1.h - CAP) / 2;
-        let tx = q.x + (q.w - dw) / 2;
         t.golge = gun.then_some(0x30_0a1430);
-        t.draw(c, &date, tx, ty, 1, ink(0xf4f0ff, WHITE), ink(0xd8d0f8, 0xe8eeff));
+        t.center(c, &date, R { y: ty, h: CAP, ..q }, 1, ink(0xf4f0ff, WHITE), ink(0xd8d0f8, 0xe8eeff));
         // gün hapı
         let pw = (t.width(DAYS[wd], 1) + 6 * DOLGU).min(q.w);
         let ph = (CAP + 6).min(s2.h);
