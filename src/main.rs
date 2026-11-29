@@ -2452,7 +2452,7 @@ impl Foto {
                 }
                 Sprite { w, h: hh, renk, alfa }
             }).collect();
-            let park = Canli { s: 7, yon: 1.0, x: 1191.0, y: 1098.0, olc: 1.0, opak: 1.0, yol: Yol::Park };
+            let park = Canli { r: 0, s: 7, yon: 1.0, x: 1191.0, y: 1098.0, olc: 1.0, opak: 1.0, yol: Yol::Park };
             let k = park.kutu(self);
             for y in k[1]..k[3] {
                 for x in k[0]..k[2] {
@@ -2925,7 +2925,7 @@ const CANLI: [(usize, bool, (f32, f32), (f32, f32), i64, i64, f32, Yol); 9] = [
 ];
 
 /// Bir anlık canlı: kaynak koordinatında taban noktası, ölçek, yön (aynalı -1), opaklık.
-struct Canli { s: usize, yon: f32, x: f32, y: f32, olc: f32, opak: f32, yol: Yol }
+struct Canli { r: usize, s: usize, yon: f32, x: f32, y: f32, olc: f32, opak: f32, yol: Yol }
 
 impl Canli {
     /// Rota r'nin u (0..1) anındaki hali; t ms rotanın başından beri.
@@ -2939,16 +2939,20 @@ impl Canli {
         let rampa = |v: f32| (v / 0.1).clamp(0.0, 1.0);
         // kayık: ekranın altından girerken üst gövde görünür, yavaşça belirsin; sonda köprünün altında tamamen kırpılır.
         // cadde/çift: sonda üst gövde ekrandayken bitiyor, iki uçta da sönsün
-        let opak = match yol { Yol::Kayik => rampa(u), Yol::Park => 1.0, _ => rampa(u).min(rampa(1.0 - u)) };
+        // kayık köprüye yaklaşınca üst kenarı köprünün altına varmadan yavaşça silinir (köprünün üstüne binmesin)
+        let kopruye = |y: f32, olc: f32| { let v = ((y - CANLI_SPRITE[s].5 * olc - KOPRU_ALT) / KOPRU_SOLMA).clamp(0.0, 1.0); v * v * (3.0 - 2.0 * v) };
+        let opak = match yol { Yol::Kayik => rampa(u).min(kopruye(y, olc)), Yol::Park => 1.0, _ => rampa(u).min(rampa(1.0 - u)) };
         // yürüme: yarım saniyelik adım sallantısı
         let y = if matches!(yol, Yol::Cift | Yol::Yaya) { y - 1.5 * olc * (std::f32::consts::PI * u * sure as f32 / 500.0).sin().abs() } else { y };
-        Canli { s, yon: if ayna { -1.0 } else { 1.0 }, x, y, olc, opak, yol }
+        Canli { r, s, yon: if ayna { -1.0 } else { 1.0 }, x, y, olc, opak, yol }
     }
     /// Kirli dikdörtgen, ekran px [x0, y0, x1, y1].
     fn kutu(&self, f: &Foto) -> [i32; 4] {
         let (_, _, w, h, bx, by) = CANLI_SPRITE[self.s];
         let (xa, xb) = (self.x + self.yon * (0.0 - bx) * self.olc, self.x + self.yon * (w as f32 - bx) * self.olc);
-        let k = [xa.min(xb) - 2.0, self.y - by * self.olc - 2.0, xa.max(xb) + 2.0, self.y + (h as f32 - by) * self.olc + 2.0];
+        let mut k = [xa.min(xb) - 2.0, self.y - by * self.olc - 2.0, xa.max(xb) + 2.0, self.y + (h as f32 - by) * self.olc + 2.0];
+        // far hâlesi ve huzmesi gövdenin dışına taşar
+        if !FARLAR[self.s].is_empty() { let p = FAR_HUZME * self.olc; k = [k[0] - p, k[1] - p * 0.3, k[2] + p, k[3] + p]; }
         let e = |v: f32, o: f32, m: i32| ((v * f.k - o) as i32).clamp(0, m);
         [e(k[0], f.ox, f.w), e(k[1], f.oy, f.h), (e(k[2], f.ox, f.w) + 1).min(f.w), (e(k[3], f.oy, f.h) + 1).min(f.h)]
     }
@@ -2960,7 +2964,34 @@ fn canlilar(ms: i64) -> Vec<(usize, f32)> {
     static OFSET: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
     let o = *OFSET.get_or_init(|| std::env::var("PANO_CANLI").ok().and_then(|v| v.parse::<i64>().ok()).map_or(0, |p| p - ms.rem_euclid(CANLI_DONGU)));
     let p = (ms + o).rem_euclid(CANLI_DONGU);
-    CANLI.iter().enumerate().filter_map(|(i, c)| (c.4..c.4 + c.5).contains(&p).then(|| (i, (p - c.4) as f32 / c.5 as f32))).collect()
+    // görünmez olanlar (köprüye varıp silinen kayık) kare istemesin
+    CANLI.iter().enumerate().filter_map(|(i, c)| (c.4..c.4 + c.5).contains(&p).then(|| (i, (p - c.4) as f32 / c.5 as f32)))
+        .filter(|&(i, u)| Canli::yeni(i, u).opak > 0.0).collect()
+}
+
+const KOPRU_ALT: f32 = 1040.0; // kaynak y: köprünün alt kenarı, kayığın üst kenarı buraya varınca tamamen silinmiş olur
+const KOPRU_SOLMA: f32 = 40.0; // kaynak px: silinmenin başladığı mesafe
+/// Sprite başına far noktaları (sprite yerel px, gece atlasının en parlak noktaları; tools gerekmez, sprite'tan ölçüldü).
+const FARLAR: [&[(f32, f32)]; 8] = [&[], &[], &[(117.0, 128.0), (187.0, 125.0)], &[(86.0, 105.0), (133.0, 101.0)], &[(30.0, 44.0)], &[], &[], &[]];
+const FAR_HUZME: f32 = 110.0; // sprite px: huzmenin yolda uzandığı boy
+const FAR_RENK: [f32; 3] = [255.0, 232.0, 190.0];
+
+/// Gece far ışığı (eklemeli, 0.. ağırlık): parlak öz + hâle + yolda gidiş yönüne huzme.
+fn far_isik(c: &Canli, kx: f32, ky: f32) -> f32 {
+    let (_, _, (x0, y0), (x1, y1), ..) = CANLI[c.r];
+    let (_, _, _, _, bx, by) = CANLI_SPRITE[c.s];
+    let l = (x1 - x0).hypot(y1 - y0);
+    let (dx, dy) = ((x1 - x0) / l, (y1 - y0) / l);
+    FARLAR[c.s].iter().map(|&(px, py)| {
+        let (lx, ly) = (c.x + c.yon * (px - bx + 0.5) * c.olc, c.y + (py - by + 0.5) * c.olc);
+        let (rx, ry) = ((kx - lx) / c.olc, (ky - ly) / c.olc);
+        let d = rx.hypot(ry);
+        let oz = (1.0 - d / 3.5).max(0.0);
+        let hale = (-(d / 16.0).powi(2)).exp() * 0.6;
+        let t = rx * dx + ry * dy;
+        let huzme = if t > 0.0 { let s = (rx * -dy + ry * dx) / (5.0 + 0.4 * t); (-s * s).exp() * (1.0 - t / FAR_HUZME).max(0.0).powi(2) * 0.55 } else { 0.0 };
+        oz + hale + huzme
+    }).sum::<f32>().min(1.6) * c.opak
 }
 
 /// Kare aralığı ms: en hızlı canlının 1.5 ekran px yol aldığı süre, [33, 250]; canlı yoksa None.
@@ -3119,6 +3150,7 @@ fn birlestir(f: &mut Foto, c: &Canvas, dot: i32, r: [i32; 4], kay: (i32, i32), s
         if g != 256 { f.cikis[i as usize] = piksel(p, parlat(f.hazir[i as usize], g, (wb >> 8) as u32)); }
     }
     // canlılar (yerde, uçanların altında) ve kuşlar: aynı desen, taban `hazir`, opak arayüzün altı atlanır
+    let far = (gece * 1.5).min(1.0);
     for a in canlilar {
         let k = a.kutu(f);
         for y in k[1].max(r[1])..k[3].min(r[3]) {
@@ -3126,7 +3158,16 @@ fn birlestir(f: &mut Foto, c: &Canvas, dot: i32, r: [i32; 4], kay: (i32, i32), s
                 let p = cnokta(x, y);
                 if p >> 24 == 0 { continue; }
                 let i = (y * f.w + x) as usize;
-                if let Some(q) = canli_piksel(f, a, x, y, f.hazir[i]) { f.cikis[i] = piksel(p, silik(x, y, q)); }
+                let q = canli_piksel(f, a, x, y, f.hazir[i]);
+                // gece farı: alacakaranlıkta yanar; hâle öndeki direğin üstüne taşar (maske köşeli keser)
+                let g = if far > 0.0 && !FARLAR[a.s].is_empty() {
+                    let (kx, ky) = ((x as f32 + 0.5 + f.ox) / f.k, (y as f32 + 0.5 + f.oy) / f.k);
+                    far_isik(a, kx, ky) * far
+                } else { 0.0 };
+                if q.is_none() && g <= 0.004 { continue; }
+                let mut q = q.unwrap_or(f.hazir[i]);
+                if g > 0.004 { let ch = |s: u32, c: usize| (((q >> s & 255) as f32 + FAR_RENK[c] * g).min(255.0) as u32) << s; q = ch(16, 0) | ch(8, 1) | ch(0, 2); }
+                f.cikis[i] = piksel(p, silik(x, y, q));
             }
         }
     }
