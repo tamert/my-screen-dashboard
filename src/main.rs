@@ -2379,6 +2379,36 @@ fn minare_isik(h: &mut [u32], w: i32, hh: i32, k: f32, ox: f32, oy: f32, guc: f3
     }
 }
 
+/// Gök maskesi ikili: bina kenarındaki yumuşatılmış pikseller fotoğrafın eski göğünü taşır, yeni gök koyuysa açık çizgi kalır.
+/// Gökten en çok 3 px içerideki bina pikseli için (8 yön): eski gök (komşu), bina (4 px içeri) ve piksel üzerinden bina payı.
+fn gok_kenari(h: &[u32], w: i32, hh: i32, aralik: &[(i32, i32, i32)]) -> Vec<(u32, u32, u8, u32)> {
+    let ymax = aralik.iter().map(|a| a.0 + 4).max().unwrap_or(0).min(hh);
+    let mut gok = vec![false; (w * ymax) as usize];
+    for &(y, x0, x1) in aralik { gok[(y * w + x0) as usize..(y * w + x1) as usize].fill(true); }
+    let gokmu = |x: i32, y: i32| x >= 0 && y >= 0 && x < w && y < ymax && gok[(y * w + x) as usize];
+    let rgb = |p: u32| [(p >> 16 & 255) as f32, (p >> 8 & 255) as f32, (p & 255) as f32];
+    let mut l = vec![];
+    for y in 0..ymax {
+        for x in 0..w {
+            if gokmu(x, y) { continue; }
+            let Some((dx, dy, d)) = (1..=3).flat_map(|d| [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, 1), (1, -1), (-1, -1)].map(move |(dx, dy)| (dx, dy, d))).find(|&(dx, dy, d)| gokmu(x + dx * d, y + dy * d)) else { continue };
+            let (bx, by) = (x - dx * 4, y - dy * 4);
+            if bx < 0 || by < 0 || bx >= w || by >= hh || gokmu(bx, by) { continue; }
+            let (n, i) = (((y + dy * d) * w + x + dx * d) as u32, (y * w + x) as u32);
+            let (s, b, p) = (rgb(h[n as usize]), rgb(h[(by * w + bx) as usize]), rgb(h[i as usize]));
+            let bs = [b[0] - s[0], b[1] - s[1], b[2] - s[2]];
+            let uz = bs.iter().map(|v| v * v).sum::<f32>();
+            if uz < 200.0 { continue; } // bina gökle aynı tonda: ayırt edilemez
+            let a = ((0..3).map(|c| (p[c] - s[c]) * bs[c]).sum::<f32>() / uz).clamp(0.0, 1.0);
+            if a > 0.97 { continue; }
+            // bina rengi: pikselden eski gök payı çıkarılmış hali (a küçükse 3 px içerideki renk)
+            let renk = if a > 0.25 { (0..3).map(|c| ((p[c] - (1.0 - a) * s[c]) / a).clamp(0.0, 255.0) as u32).fold(0, |o, v| o << 8 | v) } else { h[(by * w + bx) as usize] };
+            l.push((i, n, (a * 255.0) as u8, renk));
+        }
+    }
+    l
+}
+
 /// Gündüz/gece geçişinde `hazir` kaç adımda yeniden karıştırılır (her adım iki JPEG decode eder).
 const ADIM: u8 = 8;
 
@@ -2399,6 +2429,7 @@ struct Foto {
     arac: Vec<Sprite>,      // karışmış + derecelendirilmiş araç sprite'ları, `kur`da
     son_arac: Vec<(usize, [i32; 4])>, // önceki karedeki (rota, ekran dikdörtgeni): ara karede temizlenir
     gok_aralik: Vec<(i32, i32, i32)>, // sentezlenen gök, ekran px (y, x0, x1): `hazir`da yalnız bunlar yeniden yazılır
+    kenar: Vec<(u32, u32, u8, u32)>, // gök kenarındaki bina pikseli: (indeks, gök komşusu, bina payı 0..255, bina rengi); `gok_kur` yeni gökle karıştırır
     taban: Vec<[f32; 3]>,   // bulutsuz gök, kaynak satırı başına (gece/gündüz karışmış)
     bulut: Vec<u32>,        // bulut dokusu BTW x BTH, ARGB (A alfa), karışmış; kazanç 0'da boş
     gok_sn: u32,            // son gök kurulumunun saniyesi
@@ -2463,7 +2494,7 @@ impl Foto {
         }
         gok_aralik.shrink_to_fit();
         Foto { w, h, k, anahtar: (255, 255, 255, false), hazir: vec![], buzlu: vec![], cam_onbellek: vec![], cikis: vec![0; (w * h) as usize], son_sn: 0, kutular, efekt, ox, oy, maske, arac: vec![], son_arac: vec![],
-               gok_aralik, taban: vec![], bulut: vec![], gok_sn: 0, canli: vec![], on: Maske::ac(ON_MASKE).expect("on_maske.bin"),
+               gok_aralik, kenar: vec![], taban: vec![], bulut: vec![], gok_sn: 0, canli: vec![], on: Maske::ac(ON_MASKE).expect("on_maske.bin"),
                sentez, kay: 0.0, kay_ms: 0 }
     }
 
@@ -2517,6 +2548,7 @@ impl Foto {
                 }
             }
         }
+        self.kenar = gok_kenari(&h, self.w, self.h, &self.gok_aralik);
         self.hazir = h;
         self.anahtar = (adim, hava, gok, minare);
         // gök: taban satırları ve (bulut kazancı varsa) bulut dokusu gece/gündüz karışımıyla, sonra gök aralıkları yeniden yazılır
@@ -2736,6 +2768,8 @@ impl Foto {
                 self.hazir[i] = ch(16) | ch(8) | ch(0);
             }
         }
+        // bina kenarı: eski göğün payı yeni gökle değişsin (açık/pembe çizgi kalmasın)
+        for &(i, n, a, b) in &self.kenar { self.hazir[i as usize] = karis(self.hazir[n as usize], b, a as u32); }
     }
 }
 
