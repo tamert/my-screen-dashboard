@@ -3,6 +3,12 @@
 set -e
 cd "$(dirname "$0")"
 cargo build --release
+# gerçekçi tema fontu: sistemdeki değişken SF Rounded'ın kalın kopyası (Apple fontu, repoya girmez). Olmazsa Nunito kullanılır.
+SF="$HOME/.config/dashboard/sf_rounded_bold.ttf"
+if [ ! -f "$SF" ] && [ -x arsiv/venv/bin/python ]; then
+  mkdir -p "$(dirname "$SF")"
+  arsiv/venv/bin/python -m fontTools.varLib.instancer -q /System/Library/Fonts/SFNSRounded.ttf wght=700 GRAD=400 -o "$SF" || true
+fi
 APP="$HOME/Applications/Dashboard.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp assets/icon.icns "$APP/Contents/Resources/icon.icns"
