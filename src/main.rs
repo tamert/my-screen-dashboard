@@ -1632,7 +1632,12 @@ fn draw(c: &mut Canvas, t: &mut Text, d: &Data, z: Option<&Saziye>, now: DateTim
     if let Some(w) = &d.weather {
         let s = (q.h * 52 / 100).min(q.w * 42 / 100);
         // üst kart: ikon + sıcaklık, durum, rüzgâr (rüzgâr satırı s+18'de, 12 yüksek)
-        if gercek { cam_kart(c, t, R { h: 2 * DOLGU + s + 30, ..we }, dl > esik); }
+        // maket: üst kart her vakit koyu lacivert cam, yazıları açık
+        if gercek {
+            let k = R { h: 2 * DOLGU + s + 30, ..we };
+            c.fill(k, 0x50_18264e);
+            t.cam(c, k, 0x70_c8d4ff, KOSE, true);
+        }
         let (ir, gun) = (R { x: q.x, y: q.y, w: s, h: s }, if hiz.is_some() || dene.is_some() { dl > 0.5 } else { w.day });
         if gercek {
             // Material ikon: kutuyu doldursun (genel yazı küçültmesi ikonlara uygulanmaz)
@@ -1648,12 +1653,21 @@ fn draw(c: &mut Canvas, t: &mut Text, d: &Data, z: Option<&Saziye>, now: DateTim
         let tr = R { x: q.x + s, y: q.y, w: q.w - s, h: s };
         let k = t.fit(&temp, tr.w - 4, tr.h * 16 / 12);
         let ty = tr.y + (tr.h - CAP * k) / 2;
-        t.center(c, &temp, R { y: ty, h: CAP * k, ..tr }, k, ink(WHITE, 0x14204a), ink(0xb8c8ff, 0x2a3f80));
+        if gercek {
+            // nane-camgöbeği, hafif parlayan
+            t.parilti = true;
+            t.center(c, &temp, R { y: ty, h: CAP * k, ..tr }, k, 0x9ff5e0, 0x5cd6e8);
+            t.parilti = false;
+        } else {
+            t.center(c, &temp, R { y: ty, h: CAP * k, ..tr }, k, ink(WHITE, 0x14204a), ink(0xb8c8ff, 0x2a3f80));
+        }
 
         let rest = R { y: q.y + s + 3, h: q.h - s - 3, ..q };
-        t.draw(c, desc(code), rest.x, rest.y, 1, ink(0x9cff57, 0x1f5a10), ink(YELLOW, 0x5a4a00));
+        if gercek { t.draw(c, desc(code), rest.x, rest.y, 1, 0x6ee8b0, 0x4cd49a); }
+        else { t.draw(c, desc(code), rest.x, rest.y, 1, ink(0x9cff57, 0x1f5a10), ink(YELLOW, 0x5a4a00)); }
         let by = rest.y + 15;
-        t.draw(c, &format!("Rüzgar {} km/s", w.wind.round() as i64), rest.x, by, 1, ink(0x9fb4ff, 0x23306e), ink(0x9fb4ff, 0x23306e));
+        let acik = |gece: u32, gun: u32| if gercek { WHITE } else { ink(gece, gun) };
+        t.draw(c, &format!("Rüzgar {} km/s", w.wind.round() as i64), rest.x, by, 1, acik(0x9fb4ff, 0x23306e), acik(0x9fb4ff, 0x23306e));
         // altta 14 nokta saat etiketlerine
         // gerçekçi: grafik kartı üst kartın ARA altında, çubuklar DOLGU içeride
         let ust = if gercek { 12 + 2 * DOLGU + ARA } else { 16 };
@@ -1666,31 +1680,36 @@ fn draw(c: &mut Canvas, t: &mut Text, d: &Data, z: Option<&Saziye>, now: DateTim
             let mm = format!("{}°/{}°", lo.round() as i64, hi.round() as i64);
             let mx = rest.x + rest.w - t.width(&mm, 1);
             if mx > rest.x + t.width(desc(code), 1) + 8 {
-                t.hizali(2, c, &mm, mx, rest.y, 1, ink(0x9fb4ff, 0x23306e), ink(0x9fb4ff, 0x23306e));
+                t.hizali(2, c, &mm, mx, rest.y, 1, acik(0x9fb4ff, 0x23306e), acik(0x9fb4ff, 0x23306e));
             }
             // gündüz fotoğrafında grafiğin arkası açık cam
-            if gercek { cam_kart(c, t, R { y: bars.y - DOLGU, h: we.y + we.h - bars.y + DOLGU, ..we }, dl > esik); }
-            if gercek { t.olcek = 0.8; }
+            // grafik kartı her vakit açık cam; etiketler açık mavi, gölgeli
+            if gercek { cam_kart(c, t, R { y: bars.y - DOLGU, h: we.y + we.h - bars.y + DOLGU, ..we }, true); }
+            if gercek { (t.olcek, t.golge) = (0.8, Some(0x60_0a1430)); }
             for h in [0, 6, 12, 18] {
                 if h < n {
                     let l = format!("{h:02}");
                     let lw = t.width(&l, 1);
                     // ilk etiket kartın kenarından taşmasın
                     let lx = bars.x + h * bw + (bw - 1 - lw) / 2;
-                    t.hizali(1, c, &l, if gercek { lx.max(bars.x) } else { lx }, bars.y + bars.h + 2, 1, ink(0x9fb0f0, 0x23306e), ink(0x9fb0f0, 0x23306e));
+                    t.hizali(1, c, &l, if gercek { lx.max(bars.x) } else { lx }, bars.y + bars.h + 2, 1, if gercek { 0xe4f2ff } else { ink(0x9fb0f0, 0x23306e) }, if gercek { 0xc8e4ff } else { ink(0x9fb0f0, 0x23306e) });
                 }
             }
             t.olcek = 1.0;
+            if gercek { t.golge = None; }
             for (i, &v) in w.hourly.iter().enumerate() {
                 let f = if hi > lo { ((v - lo) / (hi - lo)) as f32 } else { 0.5 };
                 let bh = 2 + (f * (bars.h - 2) as f32) as i32;
-                let col = if i as u32 == now.hour() { ink(PINK, if gercek { 0xe0306a } else { 0xf0704a }) }
+                // gerçekçi: açık maviden beyaza (maketteki gibi şimdiki saat ayrılmaz)
+                let col = if gercek { mix(0xa8d8ff, 0xf4f9ff, f) }
+                    else if i as u32 == now.hour() { ink(PINK, 0xf0704a) }
                     else { ink(if gercek { mix(0x3a7cff, 0x8fe6ff, f) } else { mix(0x2ee87a, CYAN, f) }, if gercek { mix(0x1f7f95, 0x0f5f8a, f) } else { mix(0x7cc8d4, 0x3aa8bc, f) }) };
                 let (bx, by) = (bars.x + i as i32 * bw, bars.y + bars.h - bh);
                 if gercek {
                     // dikey gradyan (üst açık, alt koyu) ve bir noktalık yarı saydam hâle
-                    c.rect(bx - 1, by - 1, bw + 1, bh + 1, 0xb0 << 24 | col);
-                    for yy in 0..bh { c.rect(bx, by + yy, (bw - 1).max(1), 1, mix(mix(col, WHITE, 0.35), mix(col, 0, 0.3), yy as f32 / bh.max(2) as f32)); }
+                    // ince koyu kontur + üstten alta hafif koyulaşan dolgu
+                    c.rect(bx - 1, by - 1, bw + 1, bh + 1, 0x90_3a5a80);
+                    for yy in 0..bh { c.rect(bx, by + yy, (bw - 1).max(1), 1, mix(col, mix(col, 0x8ab8e0, 0.5), yy as f32 / bh.max(2) as f32)); }
                 } else {
                     c.rect(bx, by, (bw - 1).max(1), bh, col);
                 }
