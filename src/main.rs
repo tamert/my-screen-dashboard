@@ -132,6 +132,29 @@ fn ramadan_left(mins: &[u32; 6], now_s: u32) -> (&'static str, u32) {
     else { ("SAHURA", imsak - now_s) }
 }
 
+/// Minarelerin ışıklandırıldığı akşamlar (yyyymmdd, iki uç dahil; ışık o günün akşamından ertesi sabaha).
+/// Diyanet takvimi: kandiller, Ramazan geceleri (ilk teravihten bayramın 2. gecesine), Kurban arefesi ve bayram geceleri.
+/// ponytail: 2027 sonrası elle eklenecek, Diyanet her yıl açıklıyor
+const DINI: [(u32, u32); 13] = [
+    (20260115, 20260115), (20260202, 20260202), // Miraç, Berat
+    (20260218, 20260321),                       // Ramazan (Kadir 16 Mart) + Ramazan Bayramı
+    (20260526, 20260529),                       // Kurban arefesi + bayram
+    (20260824, 20260824), (20261210, 20261210), // Mevlid, Regaib
+    (20270104, 20270104), (20270122, 20270122), // Miraç, Berat
+    (20270207, 20270310),                       // Ramazan (Kadir 5 Mart) + Ramazan Bayramı
+    (20270515, 20270518),                       // Kurban arefesi + bayram
+    (20270813, 20270813), (20271202, 20271202), (20271224, 20271224), // Mevlid, Regaib, Miraç
+];
+
+/// Minare kandili yansın mı: Perşembe akşamı ya da dini gün akşamı, ikindiden ertesi öğleye kadar
+/// (ışık gündüzlükle zaten söner, uçlarda sıçrama olmasın). m: gece yarısından dakika, mins: vakitler.
+fn minare_gecesi(bugun: chrono::NaiveDate, m: u32, mins: Option<&[u32; 6]>) -> bool {
+    let (ogle, ikindi) = mins.map_or((720, 900), |v| (v[2], v[3]));
+    let gun = if m >= ikindi { bugun } else if m < ogle { match bugun.pred_opt() { Some(d) => d, None => return false } } else { return false };
+    let n = gun.year() as u32 * 10000 + gun.month() * 100 + gun.day();
+    gun.weekday() == chrono::Weekday::Thu || DINI.iter().any(|&(a, b)| a <= n && n <= b)
+}
+
 fn dur(s: u32) -> String {
     format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
 }
@@ -2323,6 +2346,39 @@ fn kazanc(b: usize, sn: u32, dx: i32, dy: i32, h: i32, k: f32) -> i32 {
     }
 }
 
+/// Minare kandili katmanı (tools/minare.py): siyah zemin, kaynak foto koordinatında (MINARE_X0, MINARE_Y0)'dan MINARE_OLC kat çözünürlük.
+static MINARE_JPG: &[u8] = include_bytes!("../assets/minare_isik.jpg");
+const MINARE_X0: f32 = 847.0;
+const MINARE_Y0: f32 = 470.0;
+const MINARE_OLC: f32 = 2.0;
+
+/// Minare kandilini `hazir`a gömer (kare başına iş yok): katman screen karışımıyla, siyahı etkisiz. guc 0..1.
+fn minare_isik(h: &mut [u32], w: i32, hh: i32, k: f32, ox: f32, oy: f32, guc: f32) {
+    let Some((m, mw, mh, 3)) = jpeg_ac(MINARE_JPG) else { return };
+    let ekran = |v: f32, o: f32| v * k - o;
+    let (x0, y0) = (ekran(MINARE_X0, ox).floor().max(0.0) as i32, ekran(MINARE_Y0, oy).floor().max(0.0) as i32);
+    let (x1, y1) = ((ekran(MINARE_X0 + mw as f32 / MINARE_OLC, ox).ceil() as i32).min(w), (ekran(MINARE_Y0 + mh as f32 / MINARE_OLC, oy).ceil() as i32).min(hh));
+    for y in y0..y1 {
+        for x in x0..x1 {
+            // ekran pikselinin katmandaki yeri, çift doğrusal
+            let fx = (((x as f32 + 0.5 + ox) / k) - MINARE_X0) * MINARE_OLC - 0.5;
+            let fy = (((y as f32 + 0.5 + oy) / k) - MINARE_Y0) * MINARE_OLC - 0.5;
+            let (ix, iy) = (fx.floor() as i32, fy.floor() as i32);
+            if ix < 0 || iy < 0 || ix >= mw - 1 || iy >= mh - 1 { continue; }
+            let (ax, ay) = (fx - ix as f32, fy - iy as f32);
+            let ornek = |c: usize| {
+                let p = |xx: i32, yy: i32| m[((yy * mw + xx) * 3) as usize + c] as f32;
+                p(ix, iy) * (1.0 - ax) * (1.0 - ay) + p(ix + 1, iy) * ax * (1.0 - ay) + p(ix, iy + 1) * (1.0 - ax) * ay + p(ix + 1, iy + 1) * ax * ay
+            };
+            let l = [ornek(0) * guc, ornek(1) * guc, ornek(2) * guc];
+            if l[0] + l[1] + l[2] < 1.0 { continue; }
+            let p = &mut h[(y * w + x) as usize];
+            let ch = |s: u32, c: usize| { let q = (*p >> s & 255) as f32; ((q + (255.0 - q) * l[c] / 255.0).round() as u32) << s };
+            *p = ch(16, 0) | ch(8, 1) | ch(0, 2);
+        }
+    }
+}
+
 /// Gündüz/gece geçişinde `hazir` kaç adımda yeniden karıştırılır (her adım iki JPEG decode eder).
 const ADIM: u8 = 8;
 
@@ -2331,7 +2387,7 @@ struct Foto {
     w: i32,
     h: i32,
     k: f32,                 // ekran px / kaynak px
-    anahtar: (u8, u8, u8),  // (round(dl' * ADIM), hava sınıfı, gök sınıfı): değişince `hazir` yeniden kurulur
+    anahtar: (u8, u8, u8, bool), // (round(dl' * ADIM), hava sınıfı, gök sınıfı, minare kandili): değişince `hazir` yeniden kurulur
     hazir: Vec<u32>,
     cikis: Vec<u32>,        // son kompozit; aynı saniyede yalnız değişen dikdörtgen yeniden kurulur
     son_sn: u32,
@@ -2406,14 +2462,14 @@ impl Foto {
             }
         }
         gok_aralik.shrink_to_fit();
-        Foto { w, h, k, anahtar: (255, 255, 255), hazir: vec![], buzlu: vec![], cam_onbellek: vec![], cikis: vec![0; (w * h) as usize], son_sn: 0, kutular, efekt, ox, oy, maske, arac: vec![], son_arac: vec![],
+        Foto { w, h, k, anahtar: (255, 255, 255, false), hazir: vec![], buzlu: vec![], cam_onbellek: vec![], cikis: vec![0; (w * h) as usize], son_sn: 0, kutular, efekt, ox, oy, maske, arac: vec![], son_arac: vec![],
                gok_aralik, taban: vec![], bulut: vec![], gok_sn: 0, canli: vec![], on: Maske::ac(ON_MASKE).expect("on_maske.bin"),
                sentez, kay: 0.0, kay_ms: 0 }
     }
 
     /// `hazir`ı kurar: dl' 0/1'de tek foto, arada iki foto karışımı; gün batımı tonu ve hava derecelendirmesi.
     /// Ham decode ve ikinci foto tamponları dönüşte düşer.
-    fn kur(&mut self, (adim, hava, gok): (u8, u8, u8), kay: f32) {
+    fn kur(&mut self, (adim, hava, gok, minare): (u8, u8, u8, bool), kay: f32) {
         self.hazir = vec![]; // eskisi yenisinden önce bırakılsın
         let mut h = foto_yukle(if adim == 0 { GECE_JPG } else { GUNDUZ_JPG }, self.w, self.h);
         if adim > 0 && adim < ADIM {
@@ -2462,7 +2518,7 @@ impl Foto {
             }
         }
         self.hazir = h;
-        self.anahtar = (adim, hava, gok);
+        self.anahtar = (adim, hava, gok, minare);
         // gök: taban satırları ve (bulut kazancı varsa) bulut dokusu gece/gündüz karışımıyla, sonra gök aralıkları yeniden yazılır
         let tf = t as f32 / 255.0;
         self.taban = (0..GOK_Y).map(|y| {
@@ -2485,6 +2541,8 @@ impl Foto {
             }).collect();
         }
         self.gok_kur(kay, true);
+        // minare kandili gökten sonra (hâlesi göğe taşar), buzludan önce (cam kartın arkasında da görünsün)
+        if minare && adim < ADIM { minare_isik(&mut self.hazir, self.w, self.h, self.k, self.ox, self.oy, 1.0 - adim as f32 / ADIM as f32) }
         self.buzlu_kur();
     }
 
@@ -2588,7 +2646,7 @@ impl Foto {
         // kart arkasındaki gök değişti; kısmi kurulumda yalnız kayan banda (kırılma payıyla) değen kartlar
         let sinir = GOK_KAYAN * self.k - self.oy;
         self.cam_onbellek.retain(|c| !tum && (c.0[1] as f32 - ((c.0[2] - c.0[0]).min(c.0[3] - c.0[1]) as f32 * CAM_DERIN + 2.0)) >= sinir);
-        let (adim, hava, gok) = self.anahtar;
+        let (adim, hava, gok, _) = self.anahtar;
         let (kaz, perde, pg, pn) = GOK[gok as usize];
         let t = adim as u32 * 255 / ADIM as u32;
         let ton = gun_tonu(adim);
@@ -3267,6 +3325,9 @@ impl App {
         let ruzgar = d.weather.as_ref().map_or(10.0, |w| w.wind);
         let vakitler = d.prayers.as_ref().map(|p| p.mins);
         self.vakitler = vakitler; // about_to_wait kilit almadan kuş kontrolü yapsın
+        // minare kandili: Perşembe akşamı ve dini günler; deneme: PANO_MINARE=1 her zaman yakar
+        let minare = std::env::var("PANO_MINARE").is_ok_and(|v| v == "1")
+            || minare_gecesi(now.date_naive(), now.num_seconds_from_midnight() / 60, vakitler.as_ref());
         drop(d);
         if self.kurulum.is_none() && !gercek { sahne(&mut self.canvas, &mut self.text, now.timestamp_millis() % DONGU - SAHNE, &yazi) }
         if let Some(sec) = self.menu { menu_ciz(&mut self.canvas, &mut self.text, sec, self.tema) }
@@ -3283,7 +3344,7 @@ impl App {
         }
         let f = self.foto.as_mut().unwrap();
         let (dly, sn) = (yumusak(dl), now.timestamp() as u32);
-        let anahtar = ((dly * ADIM as f32).round() as u8, hava_sinifi(code), gok_sinifi(code));
+        let anahtar = ((dly * ADIM as f32).round() as u8, hava_sinifi(code), gok_sinifi(code), minare);
         // tam ekran yalnız foto yeniden kurulunca ya da kayma değişince; saniyelik değişimler fark alanıyla
         let mut tam = false;
         let mut gok_kirli = false;
@@ -3542,6 +3603,19 @@ mod tests {
         assert_eq!(next_prayer(&m, 1166 * 60 + 1), (0, 379 * 60 + 86400 - 1166 * 60 - 1));
         assert_eq!(ramadan_left(&m, 600 * 60).0, "İFTARA");
         assert_eq!(ramadan_left(&m, 1100 * 60), ("SAHURA", 379 * 60 + 86400 - 1100 * 60));
+    }
+
+    #[test]
+    fn minare_takvimi() {
+        let g = |y, m, d| chrono::NaiveDate::from_ymd_opt(y, m, d).unwrap();
+        let v = [379, 464, 741, 944, 1087, 1166];
+        assert!(minare_gecesi(g(2026, 12, 3), 1100, Some(&v)));  // Perşembe akşamı
+        assert!(minare_gecesi(g(2026, 12, 4), 300, Some(&v)));   // Cuma sabahı
+        assert!(!minare_gecesi(g(2026, 12, 4), 800, Some(&v)));  // Cuma öğleden sonra söner
+        assert!(!minare_gecesi(g(2026, 12, 3), 600, Some(&v)));  // Perşembe sabahı (Çarşamba gecesi) yok
+        assert!(minare_gecesi(g(2026, 12, 10), 1100, Some(&v))); // Regaib
+        assert!(minare_gecesi(g(2027, 2, 21), 1100, Some(&v)));  // Ramazan Pazar gecesi
+        assert!(!minare_gecesi(g(2027, 3, 14), 1100, Some(&v))); // bayramdan sonra Pazar
     }
 
     #[test]
