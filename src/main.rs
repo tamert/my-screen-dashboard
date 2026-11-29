@@ -2346,60 +2346,37 @@ fn kazanc(b: usize, sn: u32, dx: i32, dy: i32, h: i32, k: f32) -> i32 {
     }
 }
 
-/// Minare ışık hatları, KAYNAK foto (2752x1536) koordinatında, tek minare. Halka: (y, x0, x1) külah altı ve iki şerefenin
-/// korkuluğu ile alt kenarı. Gövde: (y0, y1, x0, x1), iki kenarında dikey şerit; alt uç çatının hizası.
-const MINARE_HALKA: [(i32, i32, i32); 5] = [(505, 898, 947), (573, 884, 960), (621, 896, 950), (691, 874, 962), (750, 896, 952)];
-const MINARE_GOVDE: [(i32, i32, i32, i32); 3] = [(508, 572, 902, 943), (622, 690, 899, 947), (751, 888, 900, 949)];
+/// Minare kandili katmanı (tools/minare.py): siyah zemin, kaynak foto koordinatında (MINARE_X0, MINARE_Y0)'dan MINARE_OLC kat çözünürlük.
+static MINARE_JPG: &[u8] = include_bytes!("../assets/minare_isik.jpg");
+const MINARE_X0: f32 = 847.0;
+const MINARE_Y0: f32 = 470.0;
+const MINARE_OLC: f32 = 2.0;
 
-/// Minare kandilini `hazir`a gömer (kare başına iş yok): LED hatları, gövdede hafif yansıma, kutu bulanıklığıyla hâle. guc 0..1.
+/// Minare kandilini `hazir`a gömer (kare başına iş yok): katman screen karışımıyla, siyahı etkisiz. guc 0..1.
 fn minare_isik(h: &mut [u32], w: i32, hh: i32, k: f32, ox: f32, oy: f32, guc: f32) {
-    let (sx, sy) = (|v: i32| (v as f32 * k - ox).round() as i32, |v: i32| (v as f32 * k - oy).round() as i32);
-    let t = (1.5 * k).round().max(1.0) as i32; // hat kalınlığı, ekran px
-    let r = (12.0 * k).round().max(2.0) as i32; // uzak hâle yarıçapı
-    let pad = 3 * r;
-    let (x0, y0) = (sx(MINARE_HALKA.iter().map(|h| h.1).min().unwrap()) - pad, sy(MINARE_HALKA[0].0) - pad);
-    let (x1, y1) = (sx(MINARE_HALKA.iter().map(|h| h.2).max().unwrap()) + pad, sy(MINARE_GOVDE[2].1) + pad);
-    let (bw, bh) = (x1 - x0, y1 - y0);
-    let mut hat = vec![0f32; (bw * bh) as usize];
-    let mut boya = |xa: i32, ya: i32, xb: i32, yb: i32, v: f32| for y in (ya - y0).max(0)..(yb - y0).min(bh) { for x in (xa - x0).max(0)..(xb - x0).min(bw) { hat[(y * bw + x) as usize] = v; } };
-    for (ya, yb, a, b) in MINARE_GOVDE {
-        let (ya, yb, a, b) = (sy(ya), sy(yb), sx(a), sx(b));
-        boya(a, ya, b, yb, 0.12); // şeritlerin gövdeye vuran ışığı
-        boya(a + t, ya, a + 2 * t, yb, 1.0);
-        boya(b - 2 * t, ya, b - t, yb, 1.0);
-    }
-    for (y, a, b) in MINARE_HALKA { boya(sx(a), sy(y), sx(b), sy(y) + t, 1.0); }
-    // hâle: yatay + dikey kutu bulanıklığı, iki tur (yaklaşık Gauss); yakın (LED parıltısı) ve uzak (çevreye vuran ışık)
-    let hale = |r: usize| {
-        let mut v: Vec<f32> = hat.iter().map(|&h| if h == 1.0 { 1.0 } else { 0.0 }).collect(); // yalnız hatlar parlar
-        for _ in 0..2 {
-            for y in 0..bh as usize { bulan(&mut v, y * bw as usize, 1, bw as usize, r) }
-            for x in 0..bw as usize { bulan(&mut v, x, bw as usize, bh as usize, r) }
-        }
-        v
-    };
-    let (yakin, uzak) = (hale((2.0 * k).round().max(1.0) as usize), hale(r as usize));
-    for y in 0..bh {
-        for x in 0..bw {
-            let (px, py) = (x + x0, y + y0);
-            if px < 0 || py < 0 || px >= w || py >= hh { continue; }
-            let i = (y * bw + x) as usize;
-            let a = ((hat[i] + 1.3 * yakin[i] + 8.0 * uzak[i]).min(1.0) * guc * 255.0) as u32;
-            if a == 0 { continue; }
-            let p = &mut h[(py * w + px) as usize];
-            // perde (screen) karışımı nanenin koyusuyla; hattın çekirdeği açık naneye kaçsın
-            let ch = |s: u32| { let (q, c) = (*p >> s & 255, NANE.1 >> s & 255); (q + (255 - q) * c * a / 255 / 255) << s };
-            *p = ch(16) | ch(8) | ch(0);
-            if hat[i] == 1.0 { *p = karis(*p, NANE.0, (guc * 120.0) as u32); }
+    let Some((m, mw, mh, 3)) = jpeg_ac(MINARE_JPG) else { return };
+    let ekran = |v: f32, o: f32| v * k - o;
+    let (x0, y0) = (ekran(MINARE_X0, ox).floor().max(0.0) as i32, ekran(MINARE_Y0, oy).floor().max(0.0) as i32);
+    let (x1, y1) = ((ekran(MINARE_X0 + mw as f32 / MINARE_OLC, ox).ceil() as i32).min(w), (ekran(MINARE_Y0 + mh as f32 / MINARE_OLC, oy).ceil() as i32).min(hh));
+    for y in y0..y1 {
+        for x in x0..x1 {
+            // ekran pikselinin katmandaki yeri, çift doğrusal
+            let fx = (((x as f32 + 0.5 + ox) / k) - MINARE_X0) * MINARE_OLC - 0.5;
+            let fy = (((y as f32 + 0.5 + oy) / k) - MINARE_Y0) * MINARE_OLC - 0.5;
+            let (ix, iy) = (fx.floor() as i32, fy.floor() as i32);
+            if ix < 0 || iy < 0 || ix >= mw - 1 || iy >= mh - 1 { continue; }
+            let (ax, ay) = (fx - ix as f32, fy - iy as f32);
+            let ornek = |c: usize| {
+                let p = |xx: i32, yy: i32| m[((yy * mw + xx) * 3) as usize + c] as f32;
+                p(ix, iy) * (1.0 - ax) * (1.0 - ay) + p(ix + 1, iy) * ax * (1.0 - ay) + p(ix, iy + 1) * (1.0 - ax) * ay + p(ix + 1, iy + 1) * ax * ay
+            };
+            let l = [ornek(0) * guc, ornek(1) * guc, ornek(2) * guc];
+            if l[0] + l[1] + l[2] < 1.0 { continue; }
+            let p = &mut h[(y * w + x) as usize];
+            let ch = |s: u32, c: usize| { let q = (*p >> s & 255) as f32; ((q + (255.0 - q) * l[c] / 255.0).round() as u32) << s };
+            *p = ch(16, 0) | ch(8, 1) | ch(0, 2);
         }
     }
-}
-
-/// v'nin bas'tan adim aralıklı n elemanlık satırına r yarıçaplı kutu ortalaması (önek toplamıyla).
-fn bulan(v: &mut [f32], bas: usize, adim: usize, n: usize, r: usize) {
-    let mut pref = vec![0.0; n + 1];
-    for i in 0..n { pref[i + 1] = pref[i] + v[bas + i * adim]; }
-    for i in 0..n { v[bas + i * adim] = (pref[(i + r + 1).min(n)] - pref[i.saturating_sub(r)]) / (2 * r + 1) as f32; }
 }
 
 /// Gündüz/gece geçişinde `hazir` kaç adımda yeniden karıştırılır (her adım iki JPEG decode eder).
