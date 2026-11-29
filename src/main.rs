@@ -2430,6 +2430,8 @@ struct Foto {
     son_arac: Vec<(usize, [i32; 4])>, // önceki karedeki (rota, ekran dikdörtgeni): ara karede temizlenir
     gok_aralik: Vec<(i32, i32, i32)>, // sentezlenen gök, ekran px (y, x0, x1): `hazir`da yalnız bunlar yeniden yazılır
     kenar: Vec<(u32, u32, u8, u32)>, // gök kenarındaki bina pikseli: (indeks, gök komşusu, bina payı 0..255, bina rengi); `gok_kur` yeni gökle karıştırır
+    su: Vec<(i32, i32)>,    // kanal suyu, ekran satırı başına [x0, x1)
+    su_kutu: [i32; 4],      // suyu kapsayan ekran kutusu (dalga karesinde yeniden birleştirilir)
     taban: Vec<[f32; 3]>,   // bulutsuz gök, kaynak satırı başına (gece/gündüz karışmış)
     bulut: Vec<u32>,        // bulut dokusu BTW x BTH, ARGB (A alfa), karışmış; kazanç 0'da boş
     gok_sn: u32,            // son gök kurulumunun saniyesi
@@ -2441,6 +2443,40 @@ struct Foto {
     kay: f32,               // bulut kayması, kaynak px: rüzgâr hızıyla birikir (rüzgâr değişince sıçramaz)
     kay_ms: i64,            // kaymanın son güncellendiği an
 }
+
+/// Kanal suyu, kaynak foto koordinatında çokgen (köprünün altından ekranın dibine, duvarlardan birkaç px içeride).
+const SU: [(f32, f32); 13] = [(1295.0, 1048.0), (1528.0, 1048.0), (1590.0, 1150.0), (1645.0, 1250.0), (1690.0, 1320.0), (1740.0, 1420.0), (1790.0, 1536.0),
+    (935.0, 1536.0), (1030.0, 1450.0), (1145.0, 1350.0), (1215.0, 1260.0), (1255.0, 1160.0), (1280.0, 1100.0)];
+const SU_KARE: u64 = 200; // ms: dalga 5 fps (10 fps ~%5.6, 5 fps ~yarısı)
+/// Ekran satırı başına su aralığı [x0, x1) (yoksa (0, 0)) ve kapsayan kutu.
+fn su_satirlari(w: i32, h: i32, k: f32, ox: f32, oy: f32) -> (Vec<(i32, i32)>, [i32; 4]) {
+    let mut s = vec![(0, 0); h as usize];
+    let mut kutu = [w, h, 0, 0];
+    for y in 0..h {
+        let sy = (y as f32 + 0.5 + oy) / k;
+        // çokgen kenarlarıyla kesişimler (çift-tek kuralı; çokgen dışbükeye yakın: en soldaki ve en sağdaki)
+        let xs: Vec<f32> = (0..SU.len()).filter_map(|i| {
+            let ((x0, y0), (x1, y1)) = (SU[i], SU[(i + 1) % SU.len()]);
+            ((y0 <= sy) != (y1 <= sy)).then(|| x0 + (sy - y0) / (y1 - y0) * (x1 - x0))
+        }).collect();
+        if xs.len() < 2 { continue; }
+        let (a, b) = (xs.iter().cloned().fold(f32::MAX, f32::min), xs.iter().cloned().fold(f32::MIN, f32::max));
+        let (a, b) = (((a * k - ox).ceil() as i32).clamp(0, w), ((b * k - ox).floor() as i32).clamp(0, w));
+        if a < b { s[y as usize] = (a, b); kutu = [kutu[0].min(a), kutu[1].min(y), kutu[2].max(b), kutu[3].max(y + 1)]; }
+    }
+    (s, kutu)
+}
+
+/// Satır y.nin dalgası: (yatay kayma ekran px, parlaklık 256 tabanlı). Kısa dalga boyu: yan satırlar farklı kayar, yansımalar
+/// titreşen çizgilere bölünür; yavaş üçüncü dalga genliği gruplar. Kameraya yaklaştıkça büyük ve uzun. t saniye.
+fn su_dalga(y: i32, k: f32, oy: f32, t: f32) -> (i32, u32) {
+    let sy = (y as f32 + 0.5 + oy) / k;
+    let sc = ((sy - UFUK) / (1536.0 - UFUK)).max(0.05);
+    let ph = sy / (1.1 * sc);
+    let (w1, w2, w3) = ((ph + t * 3.1).sin(), (ph * 2.7 - t * 4.3).sin(), (sy / (6.0 * sc) + t * 1.3).sin());
+    ((SU_GENLIK * sc * k * (0.6 * w1 + 0.4 * w2) * (0.6 + 0.4 * w3)).round() as i32, (256.0 + 12.0 * w1 * w2) as u32)
+}
+const SU_GENLIK: f32 = 7.0; // ekranın altında en büyük kayma, kaynak px
 
 impl Foto {
     fn yeni(w: i32, h: i32) -> Foto {
@@ -2493,7 +2529,8 @@ impl Foto {
             }
         }
         gok_aralik.shrink_to_fit();
-        Foto { w, h, k, anahtar: (255, 255, 255, false), hazir: vec![], buzlu: vec![], cam_onbellek: vec![], cikis: vec![0; (w * h) as usize], son_sn: 0, kutular, efekt, ox, oy, maske, arac: vec![], son_arac: vec![],
+        let (su, su_kutu) = su_satirlari(w, h, k, ox, oy);
+        Foto { su, su_kutu, w, h, k, anahtar: (255, 255, 255, false), hazir: vec![], buzlu: vec![], cam_onbellek: vec![], cikis: vec![0; (w * h) as usize], son_sn: 0, kutular, efekt, ox, oy, maske, arac: vec![], son_arac: vec![],
                gok_aralik, kenar: vec![], taban: vec![], bulut: vec![], gok_sn: 0, canli: vec![], on: Maske::ac(ON_MASKE).expect("on_maske.bin"),
                sentez, kay: 0.0, kay_ms: 0 }
     }
@@ -3175,7 +3212,11 @@ const KAYMA: [(i32, i32); 8] = [(0, 0), (2, 0), (4, 2), (4, 4), (2, 4), (0, 4), 
 /// kay: burn-in kayması (ekran px), sn: efektlerin saniyesi, gece: 1 - dl' (0 iken efekt yok).
 /// Sonra araçlar (iz, gövde, lamba) fotoğrafın üstüne, arayüz camının altına basılır.
 /// cam: canvas boyunda cam kart maskesi (boşsa yok): oradaki foto bulanık gelir, nesneler bulanığın içinde silik kalır.
-fn birlestir(f: &mut Foto, c: &Canvas, dot: i32, r: [i32; 4], kay: (i32, i32), sn: u32, gece: f32, araclar: &[Arac], canlilar: &[Canli], kuslar: &[Kus], cam: &[bool], camlar: &[Cam]) {
+fn birlestir(f: &mut Foto, c: &Canvas, dot: i32, r: [i32; 4], kay: (i32, i32), sn: u32, gece: f32, su_t: Option<f32>, araclar: &[Arac], canlilar: &[Canli], kuslar: &[Kus], cam: &[bool], camlar: &[Cam]) {
+    // su dalgası: satırın aralığı ve kayması (kayma 0 ya da dalga yoksa None)
+    let (fk, foy) = (f.k, f.oy);
+    let su_dx = |su: &[(i32, i32)], y: i32| -> Option<(i32, i32, i32, u32)> { let t = su_t?; let (a, b) = *su.get(y as usize)?; if a >= b { return None } let (d, g) = su_dalga(y, fk, foy, t); Some((a, b, d, g)) };
+    let mut satir = vec![0u32; f.w as usize];
     let w = f.w as usize;
     let cindeks = |x: i32, y: i32| (((y + kay.1) / dot).min(c.h - 1) * c.w + ((x + kay.0) / dot).min(c.w - 1)) as usize;
     let cnokta = |x: i32, y: i32| c.px[cindeks(x, y)];
@@ -3190,6 +3231,10 @@ fn birlestir(f: &mut Foto, c: &Canvas, dot: i32, r: [i32; 4], kay: (i32, i32), s
         let cy = ((y + kay.1) / dot).min(c.h - 1);
         let crow = &c.px[(cy * c.w) as usize..((cy + 1) * c.w) as usize];
         let (o, foto) = (&mut f.cikis[y as usize * w..][..w], &f.hazir[y as usize * w..][..w]);
+        let foto: &[u32] = match su_dx(&f.su, y) {
+            Some((a, b, d, g)) => { satir.copy_from_slice(foto); for x in a..b { satir[x as usize] = carp(foto[(x + d).clamp(a, b - 1) as usize], g); } &satir }
+            None => foto,
+        };
         let foto_tam = &f.hazir[..];
         // canvas sütunu cx ekranda [cx*dot - kx, (cx+1)*dot - kx) aralığını kaplar; son sütun kenara kadar uzar
         let mut x = r[0];
@@ -3250,14 +3295,16 @@ fn birlestir(f: &mut Foto, c: &Canvas, dot: i32, r: [i32; 4], kay: (i32, i32), s
                 let p = cnokta(x, y);
                 if p >> 24 == 0 { continue; }
                 let i = (y * f.w + x) as usize;
-                let q = canli_piksel(f, a, x, y, f.hazir[i]);
+                // taban: suda dalgalı (kayığın yarı saydam kenarında durgun leke kalmasın)
+                let taban = match su_dx(&f.su, y) { Some((sa, sb, d, g)) if x >= sa && x < sb => carp(f.hazir[(y * f.w + (x + d).clamp(sa, sb - 1)) as usize], g), _ => f.hazir[i] };
+                let q = canli_piksel(f, a, x, y, taban);
                 // gece farı: alacakaranlıkta yanar; hâle öndeki direğin üstüne taşar (maske köşeli keser)
                 let g = if far > 0.0 && !FARLAR[a.s].is_empty() {
                     let (kx, ky) = ((x as f32 + 0.5 + f.ox) / f.k, (y as f32 + 0.5 + f.oy) / f.k);
                     far_isik(a, kx, ky) * far
                 } else { 0.0 };
                 if q.is_none() && g <= 0.004 { continue; }
-                let mut q = q.unwrap_or(f.hazir[i]);
+                let mut q = q.unwrap_or(taban);
                 if g > 0.004 { let ch = |s: u32, c: usize| (((q >> s & 255) as f32 + FAR_RENK[c] * g).min(255.0) as u32) << s; q = ch(16, 0) | ch(8, 1) | ch(0, 2); }
                 f.cikis[i] = piksel(p, silik(x, y, q));
             }
@@ -3436,6 +3483,9 @@ impl App {
         // gece neonları saniyede bir; bulut kayması yalnız gök bandı
         if sn != f.son_sn && gece > 0.0 { rs.extend(f.kutular.iter().copied()); }
         if gok_kirli { rs.push([0, 0, sw, f.gok_aralik.iter().map(|a| a.0 + 1).max().unwrap_or(sh).min(sh)]); }
+        // su dalgası: her karede kanal yeniden birleştirilir (dalga duvar saatinden, durumsuz)
+        let su_t = (!f.su.is_empty()).then(|| (ms.rem_euclid(3_600_000)) as f32 / 1000.0);
+        if su_t.is_some() { rs.push(f.su_kutu); }
         if tam { rs.clear(); rs.push([0, 0, sw, sh]) }
         if !tam {
             let ekran = |k: R| [(k.x * dot - kay.0).max(0), (k.y * dot - kay.1).max(0), ((k.x + k.w) * dot - kay.0).min(sw), ((k.y + k.h) * dot - kay.1).min(sh)];
@@ -3468,7 +3518,7 @@ impl App {
         }
         for &r in &rs {
             if r[0] >= r[2] || r[1] >= r[3] { continue; }
-            birlestir(f, &self.canvas, dot, r, kay, sn, gece, &araclar, &canli, &kus, &cam, &self.text.camlar);
+            birlestir(f, &self.canvas, dot, r, kay, sn, gece, su_t, &araclar, &canli, &kus, &cam, &self.text.camlar);
             let ortu = self.text.ortu.map(|(m, ny, nc)| ([m.x * dot - kay.0, m.y * dot - kay.1, (m.x + m.w) * dot - kay.0, (m.y + m.h) * dot - kay.1], ny, nc));
             camlar(f, &self.canvas, &self.text.camlar, dot, r, kay, ortu.map(|o| (o.0, o.2)));
             if let (Some(y), Some(l)) = (&mut self.yazici, &self.text.kayit) { yazilar(&mut f.cikis, sw, sh, y, l, dot, r, kay, ortu.map(|o| (o.0, o.1))); }
@@ -3578,6 +3628,8 @@ impl ApplicationHandler for App {
         // canlılar yavaş: kare aralığı hıza göre (33..250 ms)
         let canli = if gercek { canli_araligi(ms, self.foto.as_ref().map_or(1.0, |f| f.k)) } else { None };
         let canli = if kus { Some(CANLI_KARE_MIN) } else { canli };
+        // su dalgası: gerçekçi temada hep en çok SU_KARE aralıkla
+        let canli = if gercek { Some(canli.map_or(SU_KARE, |c| c.min(SU_KARE))) } else { canli };
         if kart || ucus || canli.is_some() || (self.tema == 0 && (0..SAHNE_MS).contains(&sp)) { // kayma, geliş zıplaması, uçan araç, şehir sahnesi
             // ~30 fps: kare zamanı gelmeden yeniden çizme. Eskiden her about_to_wait'te request_redraw vardı,
             // redraw da about_to_wait'i tetiklediği için animasyon pencerelerinde döngü kare sınırı olmadan dönüyordu (%85-100 CPU)
