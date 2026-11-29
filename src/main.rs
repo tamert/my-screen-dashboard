@@ -1992,26 +1992,21 @@ enum Tur { Akan, Nefes, Nabiz, Ariza, Huzme, Pencere }
 
 /// Gece fotoğrafındaki ışıklı bölgeler, KAYNAK foto (2752x1536) koordinatında (x0, y0, x1, y1). Ölçüm: Dayı.
 /// Neonlar önce: pencere kutusu bir neonla çakışırsa o pikseller neonda kalır.
-const EFEKT: [(i32, i32, i32, i32, Tur); 30] = [
+const EFEKT: [(i32, i32, i32, i32, Tur); 25] = [
     (316, 363, 375, 810, Tur::Akan),    // N1 neon kule: dilimler aşağı akar
     (518, 529, 565, 692, Tur::Nabiz),   // N2 ince kule
     (12, 670, 98, 828, Tur::Ariza),     // N3 sol pembe tabela, arada bir göz kırpar
-    (486, 702, 762, 752, Tur::Nefes),   // N4a-f cami: kubbe, saçaklar, pencereler birlikte nefes alır
-    (245, 885, 366, 914, Tur::Nefes),
-    (525, 892, 670, 914, Tur::Nefes),
-    (706, 881, 1001, 921, Tur::Nefes),
-    (428, 819, 620, 859, Tur::Nefes),
-    (705, 828, 846, 869, Tur::Nefes),
-    (201, 603, 279, 746, Tur::Nefes),   // N5a-c minareler
-    (649, 561, 734, 754, Tur::Nefes),
-    (958, 614, 1033, 756, Tur::Nefes),
-    (1097, 675, 1158, 708, Tur::Nabiz), // N6 pembe pano
-    (1198, 561, 1245, 719, Tur::Huzme), // N7 ışık huzmesi
+    (450, 775, 715, 800, Tur::Nefes),   // N4a-d cami: kubbe altı şerit, kubbe pencereleri, saçak neonu, kemerli pencereler birlikte nefes alır
+    (515, 750, 705, 785, Tur::Nefes),
+    (700, 893, 950, 928, Tur::Nefes),
+    (740, 955, 910, 1035, Tur::Nefes),
+    (1065, 830, 1145, 855, Tur::Nabiz), // N6 pembe pano
+    (880, 803, 900, 862, Tur::Nabiz),   // N7 minare dibindeki dikey pembe tabela
     (2621, 637, 2740, 825, Tur::Nabiz), // N10-13 sağdaki panolar (grafiğin arkası)
     (2358, 681, 2464, 847, Tur::Nabiz),
     (2148, 729, 2205, 785, Tur::Nabiz),
     (1851, 762, 2006, 829, Tur::Nabiz),
-    (646, 1094, 674, 1174, Tur::Nabiz), // N8, N9, N14-18: cam altındakiler
+    (636, 1086, 676, 1182, Tur::Nabiz), // N8, N9, N14-18: cam altındakiler
     (830, 1058, 868, 1133, Tur::Nabiz),
     (1733, 873, 1774, 1006, Tur::Nabiz),
     (1968, 941, 2006, 1051, Tur::Nabiz),
