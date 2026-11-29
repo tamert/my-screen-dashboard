@@ -994,6 +994,10 @@ fn cam_kart(c: &mut Canvas, t: &mut Text, r: R, gun: bool) {
 
 // gerçekçi tema kart düzeni (canvas noktası, ~7 ekran px): kartlar arası ve kenar boşluğu, kart içi dolgu, köşe (~1rem)
 const ARA: i32 = 6;
+// gerçekçi tema vurgu paleti (3 renk): nane (sayı, ikon, sıcaklık), turuncu (sıradaki vakit), pembe (saat, bugün)
+const NANE: (u32, u32) = (0x8ff5dc, 0x4cd6c0);   // gece/koyu cam: üst, alt
+const NANE_K: (u32, u32) = (0x0f9e8a, 0x0b7a6c); // gündüz/açık cam
+const PEMBE: u32 = 0xff5f9e;
 const DOLGU: i32 = 3;
 const KOSE: f32 = 4.5;
 const YAZI: f32 = 0.78; // gerçekçi temada yazılar kutularına göre biraz küçük (saat gibi dev yazılar hariç), dikeyde ortalı
@@ -1022,7 +1026,12 @@ fn kart(c: &mut Canvas, t: &mut Text, k: &Kart, r: R, gun: bool, now: DateTime<L
     c.rect(r.x, r.y + 1, 1, r.h - 14, kenar);
     c.rect(r.x + r.w - 1, r.y + 1, 1, r.h - 14, kenar);
     }
-    let (yazi, soluk, ust, alt) = if gun { (0x14204a, 0x9a7a6a, 0xc0503a, 0x8a2a1e) } else { (WHITE, 0x9fb4ff, CYAN, PINK) };
+    let (yazi, soluk, ust, alt) = match (gercek, gun) {
+        (true, true) => (0x14204a, 0x5a6585, NANE_K.0, NANE_K.1),
+        (true, false) => (WHITE, 0xb0bce0, NANE.0, NANE.1),
+        (false, true) => (0x14204a, 0x9a7a6a, 0xc0503a, 0x8a2a1e),
+        (false, false) => (WHITE, 0x9fb4ff, CYAN, PINK),
+    };
     let ik = ((r.w - 8) / 12).min(3);
     // içerik bloğu kartta dikey ortalı
     let kb = if k.buyuk.is_empty() { 0 } else { ((r.w - 6) / t.width(&k.buyuk, 1).max(1)).clamp(1, 3) };
@@ -1036,7 +1045,7 @@ fn kart(c: &mut Canvas, t: &mut Text, k: &Kart, r: R, gun: bool, now: DateTime<L
     if gercek {
         // Material ikon, kartın vurgu renginde (gündüz biraz koyu)
         let kutu = R { x: ix, y: iky, w: 12 * ik, h: 12 * ik };
-        let col = if gun { mix(k.mikon.1, 0x000000, 0.2) } else { k.mikon.1 };
+        let col = if gun { NANE_K.0 } else { NANE.0 };
         t.olcek = 12.0 / CAP as f32 * 0.95 / YAZI;
         t.parilti = !gun;
         t.center(c, k.mikon.0, kutu, ik, col, mix(col, 0x000000, 0.25));
@@ -1484,9 +1493,24 @@ fn draw(c: &mut Canvas, t: &mut Text, d: &Data, z: Option<&Saziye>, now: DateTim
     // yazı kelime sınırından en fazla 3 satıra bölünür, matris kalan yüksekliğe sığar
     let lines = wrap(&z.text, s.w, 3, |ch| t.adv(ch));
     let th = if lines.is_empty() { 0 } else { 2 + 14 * lines.len() as i32 };
-    matrix(c, if z.art.is_empty() { FACES[z.mood] } else { &z.art }, R { h: s.h - th, ..s });
+    let art = if z.art.is_empty() { FACES[z.mood] } else { &z.art };
+    if gercek {
+        // cam kartta küçük yüz (kartın yarısı), altında yazı; kart orta kart ile aynı boyda
+        cam_kart(c, t, R { h: s.h - 12, ..s }, dl > esik);
+        let q = R { h: s.h - 12, ..s }.inset(DOLGU);
+        let yuz = (q.w / 2).min(q.h - th - 2 * DOLGU);
+        let blok = yuz + DOLGU + th;
+        let y0 = q.y + (q.h - blok) / 2;
+        matrix(c, art, R { x: q.x + (q.w - yuz) / 2, y: y0, w: yuz, h: yuz });
+        let lines = wrap(&z.text, q.w, 3, |ch| t.adv(ch));
+        for (i, l) in lines.iter().enumerate() {
+            t.center(c, l, R { y: y0 + yuz + DOLGU + 14 * i as i32, h: 14, ..q }, 1, ink(WHITE, 0x14204a), ink(0xe8eeff, 0x2a3f80));
+        }
+    } else {
+    matrix(c, art, R { h: s.h - th, ..s });
     for (i, l) in lines.iter().enumerate() {
         t.center(c, l, R { y: s.y + s.h - th + 2 + 14 * i as i32, h: 14, ..s }, 1, ink(WHITE, 0x14204a), ink(PINK, 0x14204a));
+    }
     }
     }
 
@@ -1509,8 +1533,8 @@ fn draw(c: &mut Canvas, t: &mut Text, d: &Data, z: Option<&Saziye>, now: DateTim
             x + w
         };
         t.golge = None;
-        let x = cip(t, c, head.x, (IKON_KONUM, ink(0x5aa8ff, 0x1d6fd8)), &sehir, (ink(WHITE, 0x14204a), ink(0xd8e0ff, 0x2a3f80)));
-        cip(t, c, x + ARA, (IKON_TAKVIM, ink(0xc8d4f0, 0x2a3f80)), &vakit, (ink(0xc8f4ff, 0x0a4a6e), ink(0x8fe6ff, 0x0a4a6e)));
+        let x = cip(t, c, head.x, (IKON_KONUM, ink(NANE.0, NANE_K.0)), &sehir, (ink(WHITE, 0x14204a), ink(0xd8e0ff, 0x2a3f80)));
+        cip(t, c, x + ARA, (IKON_TAKVIM, ink(NANE.0, NANE_K.0)), &vakit, (ink(NANE.0, NANE_K.0), ink(NANE.1, NANE_K.1)));
 
         let tbl_y = head.y + cip_h + ARA;
         let rh = ((p.y + p.h - tbl_y - 2 * DOLGU) / 6).clamp(13, 18);
@@ -1551,7 +1575,7 @@ fn draw(c: &mut Canvas, t: &mut Text, d: &Data, z: Option<&Saziye>, now: DateTim
         t.cam(c, kutu, ink(0x30_5ee7f7, 0x40_0e7490), KOSE, false);
         let w = t.width(&cd, k);
         (t.parilti, t.olcek) = (!gun, sig.min(1.0));
-        t.hizali(1, c, &cd, kutu.x + (kutu.w - w) / 2, kutu.y + (kutu.h - CAP * k) / 2, k, ink(0x8ff0ff, 0x0e7490), ink(0x3cc8e8, 0x155e75));
+        t.hizali(1, c, &cd, kutu.x + (kutu.w - w) / 2, kutu.y + (kutu.h - CAP * k) / 2, k, ink(NANE.0, NANE_K.0), ink(NANE.1, NANE_K.1));
         (t.parilti, t.olcek) = (false, 1.0);
         if ps.ramadan {
             let (lbl, l) = ramadan_left(&ps.mins, secs);
@@ -1656,14 +1680,15 @@ fn draw(c: &mut Canvas, t: &mut Text, d: &Data, z: Option<&Saziye>, now: DateTim
         if gercek {
             // nane-camgöbeği, hafif parlayan
             t.parilti = true;
-            t.center(c, &temp, R { y: ty, h: CAP * k, ..tr }, k, 0x9ff5e0, 0x5cd6e8);
+            t.parilti = true;
+            t.center(c, &temp, R { y: ty, h: CAP * k, ..tr }, k, NANE.0, NANE.1);
             t.parilti = false;
         } else {
             t.center(c, &temp, R { y: ty, h: CAP * k, ..tr }, k, ink(WHITE, 0x14204a), ink(0xb8c8ff, 0x2a3f80));
         }
 
         let rest = R { y: q.y + s + 3, h: q.h - s - 3, ..q };
-        if gercek { t.draw(c, desc(code), rest.x, rest.y, 1, 0x6ee8b0, 0x4cd49a); }
+        if gercek { t.draw(c, desc(code), rest.x, rest.y, 1, NANE.0, NANE.1); }
         else { t.draw(c, desc(code), rest.x, rest.y, 1, ink(0x9cff57, 0x1f5a10), ink(YELLOW, 0x5a4a00)); }
         let by = rest.y + 15;
         let acik = |gece: u32, gun: u32| if gercek { WHITE } else { ink(gece, gun) };
@@ -1679,8 +1704,16 @@ fn draw(c: &mut Canvas, t: &mut Text, d: &Data, z: Option<&Saziye>, now: DateTim
             // günün en düşük/en yüksek derecesi, hava satırının sağında (sığarsa)
             let mm = format!("{}°/{}°", lo.round() as i64, hi.round() as i64);
             let mx = rest.x + rest.w - t.width(&mm, 1);
-            if mx > rest.x + t.width(desc(code), 1) + 8 {
+            // gerçekçi temada yazılar YAZI oranında küçük basılır: sığma ölçüsü de öyle (sağa hizalı min/maks)
+            let ol = if gercek { YAZI } else { 1.0 };
+            if (rest.w as f32 - (t.width(&mm, 1) + t.width(desc(code), 1)) as f32 * ol) > 6.0 {
                 t.hizali(2, c, &mm, mx, rest.y, 1, acik(0x9fb4ff, 0x23306e), acik(0x9fb4ff, 0x23306e));
+                if gercek {
+                    // en yüksek pembe: aynı sağ kenara hizalı tabular rakamlar beyazın tam üstüne oturur
+                    let yuk = format!("{}°", hi.round() as i64);
+                    let yx = rest.x + rest.w - t.width(&yuk, 1);
+                    t.hizali(2, c, &yuk, yx, rest.y, 1, PEMBE, PEMBE);
+                }
             }
             // gündüz fotoğrafında grafiğin arkası açık cam
             // grafik kartı her vakit açık cam; etiketler açık mavi, gölgeli
@@ -1767,9 +1800,9 @@ fn draw(c: &mut Canvas, t: &mut Text, d: &Data, z: Option<&Saziye>, now: DateTim
         let hap = R { x: q.x + (q.w - pw) / 2, y: s2.y + (s2.h - ph) / 2, w: pw, h: ph };
         // beyaz hap, mor yazı
         c.fill(hap, 0x30_ffffff);
-        t.cam(c, hap, 0x40_c4b5fd, 3.0, false);
+        t.cam(c, hap, 0x40_ffb0d0, 3.0, false);
         t.golge = None;
-        t.center(c, DAYS[wd], hap, 1, 0x7c3aed, 0x5b21b6);
+        t.center(c, DAYS[wd], hap, 1, PEMBE, 0xd8407e);
         t.golge = gun.then_some(0x30_0a1430);
         // gün kutuları
         let g = alt.inset(2);
@@ -1779,8 +1812,8 @@ fn draw(c: &mut Canvas, t: &mut Text, d: &Data, z: Option<&Saziye>, now: DateTim
         for (i, name) in DAYS_TINY.iter().enumerate() {
             let cell = R { x: gx + i as i32 * cw + 1, y: g.y, w: cw - 2, h: g.h };
             if i == wd {
-                c.fill(cell, 0x30_7c3aed);
-                t.cam(c, cell, 0x20_d8c8ff, 2.5, true);
+                c.fill(cell, 0x30_000000 | PEMBE);
+                t.cam(c, cell, 0x20_ffd0e4, 2.5, true);
                 t.center(c, name, cell, 1, WHITE, 0xf0e8ff);
             } else {
                 c.fill(cell, if gun { 0xc8_ffffff } else { 0xb8_1e2440 });
