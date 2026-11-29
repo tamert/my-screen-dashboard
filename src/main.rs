@@ -3699,7 +3699,7 @@ mod tests {
         let (a, m, b) = (Canli::yeni(0, 0.0), Canli::yeni(0, 0.5), Canli::yeni(0, 1.0));
         assert!((a.y - 1620.0).abs() < 0.5 && a.olc > 1.2 && (b.y - 1036.0).abs() < 0.5 && b.olc < 0.25);
         assert!(m.y < 1330.0);
-        assert_eq!(canlilar(0), [(0, 0.0)]);
+        assert_eq!(canlilar(4000), [(0, 0.05)]); // u=0 anında saydam: listede yok
         // kuşlar: vakitten 5 sn sonra uçuyor, 13 sn sonra bitmiş
         let v = [379, 464, 741, 944, 1087, 1166];
         assert_eq!((kus_zamani(0, 741 * 60_000 + 5000, Some(v)), kus_zamani(0, 741 * 60_000 + 13_000, Some(v))), (Some(5000), None));
