@@ -2585,7 +2585,9 @@ impl Foto {
     /// `hazir`ın gök aralıklarını yazar: taban + bulut (kazançlı; üst bant `kay` kaynak px kayar, alt bant yerinde) + yıldız + derece + perde.
     /// tum false: yalnız kayan üst bant (alt bant kaymayla değişmez).
     fn gok_kur(&mut self, kay: f32, tum: bool) {
-        self.cam_onbellek.clear(); // kart arkasındaki gök değişti
+        // kart arkasındaki gök değişti; kısmi kurulumda yalnız kayan banda (kırılma payıyla) değen kartlar
+        let sinir = GOK_KAYAN * self.k - self.oy;
+        self.cam_onbellek.retain(|c| !tum && (c.0[1] as f32 - ((c.0[2] - c.0[0]).min(c.0[3] - c.0[1]) as f32 * CAM_DERIN + 2.0)) >= sinir);
         let (adim, hava, gok) = self.anahtar;
         let (kaz, perde, pg, pn) = GOK[gok as usize];
         let t = adim as u32 * 255 / ADIM as u32;
@@ -2984,8 +2986,9 @@ fn canli_piksel(f: &Foto, c: &Canli, x: i32, y: i32, foto: u32) -> Option<u32> {
     let ws = [(1.0 - ax) * (1.0 - ay), ax * (1.0 - ay), (1.0 - ax) * ay, ax * ay];
     let j = [(iy * sp.w + ix) as usize, (iy * sp.w + ix + 1) as usize, ((iy + 1) * sp.w + ix) as usize, ((iy + 1) * sp.w + ix + 1) as usize];
     let mut al: f32 = (0..4).map(|q| sp.alfa[j[q]] as f32 * ws[q]).sum::<f32>() * c.opak;
+    if al < 8.0 { return None; } // JPEG alfa gürültüsü; maske yalnız azaltır, önce bakılır
     if matches!(c.yol, Yol::Cadde | Yol::Cift) { al = al * f.on.kapsam(kx, ky) as f32 / 255.0; }
-    if al < 8.0 { return None; } // JPEG alfa gürültüsü
+    if al < 8.0 { return None; }
     let ch = |s: u32| (0..4).map(|q| (sp.renk[j[q]] >> s & 255) as f32 * ws[q]).sum::<f32>().round() as u32;
     Some(karis(foto, ch(16) << 16 | ch(8) << 8 | ch(0), (al as u32).min(255)))
 }
