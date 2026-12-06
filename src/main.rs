@@ -1938,6 +1938,7 @@ impl Yuzey {
         let tum = [[0, 0, w, h]];
         let simdi: Vec<[i32; 4]> = rs.unwrap_or(&tum).iter().map(|r| [r[0].max(0), r[1].max(0), r[2].min(w), r[3].min(h)]).filter(|r| r[0] < r[2] && r[1] < r[3]).collect();
         let kopya: Vec<[i32; 4]> = if self.taze > 0 { tum.to_vec() } else { simdi.iter().chain(&self.son).copied().collect() };
+        if kopya.is_empty() { return; } // değişen yoksa yüzey ve CATransaction yok
         let surf = &self.s[self.i];
         let p = Retained::as_ptr(surf) as *mut AnyObject;
         unsafe {
@@ -2118,6 +2119,7 @@ struct App {
     yazici: Option<Yazici>, // gerçekçi temanın yumuşak fontu; tema 0'da bırakılır
     birak: bool,          // piksel temaya dönüldü: ilk present'ten sonra (son tam boy tampon da düşünce) bellek geri verilsin
     vakitler: Option<[u32; 6]>, // son redraw'daki vakitler: about_to_wait kuş kontrolünde kilit almasın
+    yagmur: bool,         // camda damla var: about_to_wait DAMLA_KARE ile uyansın
 }
 
 // ---------- şehir sahnesi: ekranda kalıcı iz olmasın diye dakikada bir pano sağa kayar, şehir gelir ----------
@@ -2442,6 +2444,11 @@ struct Foto {
     buzlu: Vec<u32>,        // `hazir`ın 1/4 ölçekli bulanığı (BUZ x): cam kartların arkası, `kur`da
     kay: f32,               // bulut kayması, kaynak px: rüzgâr hızıyla birikir (rüzgâr değişince sıçramaz)
     kay_ms: i64,            // kaymanın son güncellendiği an
+    iz_t: f32,              // önceki karenin günlük saniyesi (iz tikleri)
+    su_ms: i64,             // son çizilen su fazı
+    bugu8: u32,             // camın buğusu 0..191 (0 yok): `hazir`a gömülü; net piksel `netle` ile geri çıkar
+    sisli: Vec<u32>,        // karis(buzlu, ton, 70): buğunun 1/BUZ ölçekli sisi (buğu yoksa boş)
+    son_damla: HashMap<u32, [i32; 4]>, // önceki karedeki cam damlaları (id, ekran kutusu): değişen yeniden birleşir
 }
 
 /// Kanal suyu, kaynak foto koordinatında çokgen (köprünün altından ekranın dibine, duvarlardan birkaç px içeride).
@@ -2532,7 +2539,7 @@ impl Foto {
         let (su, su_kutu) = su_satirlari(w, h, k, ox, oy);
         Foto { su, su_kutu, w, h, k, anahtar: (255, 255, 255, false), hazir: vec![], buzlu: vec![], cam_onbellek: vec![], cikis: vec![0; (w * h) as usize], son_sn: 0, kutular, efekt, ox, oy, maske, arac: vec![], son_arac: vec![],
                gok_aralik, kenar: vec![], taban: vec![], bulut: vec![], gok_sn: 0, canli: vec![], on: Maske::ac(ON_MASKE).expect("on_maske.bin"),
-               sentez, kay: 0.0, kay_ms: 0 }
+               sentez, kay: 0.0, kay_ms: 0, son_damla: HashMap::new(), bugu8: 0, sisli: vec![], su_ms: -1, iz_t: 0.0 }
     }
 
     /// `hazir`ı kurar: dl' 0/1'de tek foto, arada iki foto karışımı; gün batımı tonu ve hava derecelendirmesi.
@@ -2613,6 +2620,12 @@ impl Foto {
         // minare kandili gökten sonra (hâlesi göğe taşar), buzludan önce (cam kartın arkasında da görünsün)
         if minare && adim < ADIM { minare_isik(&mut self.hazir, self.w, self.h, self.k, self.ox, self.oy, 1.0 - adim as f32 / ADIM as f32) }
         self.buzlu_kur();
+        // buğu: net `hazir`dan kurulan bulanığın üstüne gömülür (kare başına iş yok)
+        let ton = karis(0x353a52, 0xd6dce4, t); // buğunun soluk tonu: gece koyu mavi, gündüz açık gri
+        self.sisli = if self.bugu8 > 0 { self.buzlu.iter().map(|&p| karis(p, ton, 70)).collect() } else { vec![] };
+        if self.bugu8 > 0 {
+            for y in 0..self.h { for x in 0..self.w { let i = (y * self.w + x) as usize; self.hazir[i] = karis(self.hazir[i], sis(&self.sisli, self.w, self.h, x, y), self.bugu8); } }
+        }
     }
 
     /// Cam kartların arkası: `hazir` BUZ kat küçültülüp iki geçiş kutu bulanığı (ekranda ~BUZ*2*BUZ_R px yarıçap).
@@ -2759,6 +2772,7 @@ impl Foto {
             o
         };
         let sade = ton == 0 && hava == 0;
+        let bg = !tum && self.bugu8 > 0; // tam kurulumda buğu `kur`un sonunda gömülür
         for &(y, x0, x1) in &self.gok_aralik {
             let sy = (y as f32 + 0.5 + self.oy) / self.k;
             if !tum && sy >= GOK_KAYAN { break; } // aralıklar y sıralı
@@ -2785,7 +2799,8 @@ impl Foto {
                 let ch = |v: f32| (v + d).clamp(0.0, 255.0) as u32;
                 let p = ch(c[0]) << 16 | ch(c[1]) << 8 | ch(c[2]);
                 let p = if sade { p } else { derece(p, ton, hava) };
-                satir[x as usize] = if perde > 0 { karis(p, pr, perde) } else { p };
+                let p = if perde > 0 { karis(p, pr, perde) } else { p };
+                satir[x as usize] = if bg { karis(p, sis(&self.sisli, self.w, self.h, x, y), self.bugu8) } else { p };
             }
         }
         // yıldızlar: kaynakta hash'le sabit 350 nokta, gece ve bulutsuzlukla çarpılır
@@ -2798,7 +2813,8 @@ impl Foto {
                 if x < 0 || y < 0 || x >= self.w || y >= self.h || !self.sentez.gok(sx as i32, sy as i32) || (!tum && sy >= GOK_KAYAN) { continue; }
                 let wm = ((GOK_KAYAN - sy) / 80.0).clamp(0.0, 1.0);
                 let ort = if bulutlu { ornek(sx / 2.0 - 0.5 - kay * wm / 2.0, sy / 2.0 - 0.5).1 * kaz } else { 0.0 };
-                let g = (30 + hash(hs ^ 0xa5a5) % 120) as f32 * gece * (1.0 - ort.min(1.0)) * (1.0 - perde as f32 / 255.0);
+                let g = (30 + hash(hs ^ 0xa5a5) % 120) as f32 * gece * (1.0 - ort.min(1.0)) * (1.0 - perde as f32 / 255.0)
+                    * if bg { (255 - self.bugu8) as f32 / 255.0 } else { 1.0 }; // buğulu gök: tam kurulumdaki gibi sönük
                 let i = y as usize * w + x as usize;
                 let p = self.hazir[i];
                 let ch = |s: u32| (((p >> s & 255) as f32 + g).min(255.0) as u32) << s;
@@ -2806,7 +2822,10 @@ impl Foto {
             }
         }
         // bina kenarı: eski göğün payı yeni gökle değişsin (açık/pembe çizgi kalmasın)
-        for &(i, n, a, b) in &self.kenar { self.hazir[i as usize] = karis(self.hazir[n as usize], b, a as u32); }
+        for &(i, n, a, b) in &self.kenar {
+            let b = if bg { karis(b, sis(&self.sisli, self.w, self.h, (i % w as u32) as i32, (i / w as u32) as i32), self.bugu8) } else { b };
+            self.hazir[i as usize] = karis(self.hazir[n as usize], b, a as u32);
+        }
     }
 }
 
@@ -2853,6 +2872,205 @@ fn derece(p: u32, ton: u32, hava: u8) -> u32 {
         q = karis(carp(q, 192), 0x7d889e, 51);
     }
     q
+}
+
+// ---------- buğulu camda yağmur (gerçekçi tema, deney). Fikir: BigWIngs "Heartfelt" (shadertoy ltffzl); kod bizim ----------
+// Durumsuz: damlalar ve silinen izler duvar saatinden ve hash'ten çıkar. Kare başına iş yalnız kutusu değişen damlalar kadar,
+// izlerin yeniden buğulanması saniyede bir.
+
+const DAMLA_KARE: u64 = 100; // ms: kayan damlalar 10 fps
+const DAMLA_HUCRE: f32 = 42.0; // sabit damla ızgarası, kaynak px
+const KAYAN: u32 = 12; // kayan damla şeridi
+const IZ_OMUR: f32 = 6.0; // sn: kayan damlanın arkasında kalan iz damlalarının küçülüp kaybolması
+const BUGU_YENI: f32 = 20.0; // sn: damlanın sildiği iz bu sürede yeniden buğulanır
+const IZ_TIK: f32 = 3.0; // sn: iz şeridi bu aralıkla, şeritler sırayla yeniden buğulanır (yaş şeridin son tikinden)
+
+/// Buğu yoğunluğu 0..1 (0 buğusuz, 1 şehir yalnız bulanık). Deneme: PANO_BUGU=0.7
+fn bugu() -> f32 {
+    static B: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *B.get_or_init(|| std::env::var("PANO_BUGU").ok().and_then(|v| v.parse().ok()).unwrap_or(0.55f32).clamp(0.0, 0.75))
+}
+
+/// Camdaki damla: merkez ve yarıçap ekran px; uz üst yarının uzaması (kayan damla gözyaşı gibi).
+#[derive(Clone, Copy)]
+struct Damla { id: u32, x: f32, y: f32, r: f32, uz: f32 }
+
+impl Damla {
+    fn kutu(&self, w: i32, h: i32) -> [i32; 4] {
+        [((self.x - self.r) as i32 - 1).clamp(0, w), ((self.y - self.r * self.uz) as i32 - 1).clamp(0, h),
+         ((self.x + self.r) as i32 + 2).clamp(0, w), ((self.y + self.r) as i32 + 2).clamp(0, h)]
+    }
+}
+
+/// Kayan damlanın bir turu: yol x(q) = x0 + salınım, baş y, yarıçap; gecen: turun başından beri sn, p: tur süresi.
+#[derive(Clone, Copy)]
+struct Serit { id: u32, faz: f32, x0: f32, fz: f32, y: f32, r: f32, gecen: f32, p: f32, boy: f32, k: f32 }
+
+impl Serit {
+    fn x(&self, y: f32) -> f32 { self.x0 + 7.0 * self.k * (((y + 40.0 * self.k) / self.boy) * 9.0 + self.fz).sin() }
+    /// Yolun y satırından geçeli kaç sn oldu (doğrusal yaklaşım); baş henüz gelmediyse None.
+    fn yas(&self, y: f32) -> Option<f32> { (y <= self.y).then(|| (self.gecen - (y + 40.0 * self.k) / self.boy * self.p).max(0.0)) }
+    /// Şeridin t'den önceki son tikinden beri geçen sn: iz yaşı o tikteki haliyle donar.
+    fn gecikme(&self, t: f32) -> f32 { (t + self.faz).rem_euclid(IZ_TIK) }
+}
+
+/// Şerit başına şimdiki ve önceki tur (önceki turun izi hâlâ buğulanıyor olabilir).
+fn yollar(t: f32, w: i32, h: i32, k: f32) -> Vec<Serit> {
+    let boy = h as f32 + 80.0 * k;
+    let ilerle = |u: f32| u - (u * std::f32::consts::TAU * 5.0).sin() / (std::f32::consts::TAU * 5.0) * 0.85;
+    let mut v = vec![];
+    for i in 0..KAYAN {
+        let hs = hash(i ^ 0xa11ce);
+        let p = 9.0 + (hs % 9) as f32;
+        let e = t / p + (hs >> 8 & 1023) as f32 / 1024.0;
+        for geri in 0..3u32 { // 9 sn'lik turda 20 sn'lik iz: son üç tur
+            let tur = (e.floor() as u32).wrapping_sub(geri);
+            let h1 = hash(hs ^ tur.wrapping_mul(0x85ebca6b));
+            let u = e - e.floor();
+            let y = if geri == 0 { ilerle(u) * boy - 40.0 * k } else { boy };
+            v.push(Serit { id: 0x8000_0000 | i << 20 | (tur & 255) << 12, faz: i as f32 * IZ_TIK / KAYAN as f32, x0: (h1 % 1000) as f32 / 1000.0 * w as f32, fz: (h1 >> 12 & 63) as f32,
+                         y, r: ((14.0 + (h1 >> 20 & 7) as f32) * k).round(), gecen: (u + geri as f32) * p, p, boy, k });
+        }
+    }
+    v
+}
+
+/// ms anındaki damlalar. Yarıçap 1 px'e yuvarlanır: küçülen damla saniyede ~bir kez kirlenir, her karede değil.
+fn damlalar(ms: i64, w: i32, h: i32, k: f32) -> Vec<Damla> {
+    let t = (ms.rem_euclid(86_400_000)) as f32 / 1000.0;
+    let fr = |v: f32| v - v.floor();
+    let mut v = vec![];
+    // sabit damlalar: hücre başına en çok bir tane; belirir, durur, buharlaşır
+    let g = DAMLA_HUCRE * k;
+    let (nx, ny) = ((w as f32 / g).ceil() as u32, (h as f32 / g).ceil() as u32);
+    for cy in 0..ny {
+        for cx in 0..nx {
+            let id = cy * 1000 + cx;
+            let h0 = hash(id.wrapping_mul(2654435761) ^ 0x51ed);
+            let p = 25.0 + (h0 % 35) as f32;
+            let e = t / p + (h0 >> 8 & 1023) as f32 / 1024.0;
+            let h1 = hash(h0 ^ (e.floor() as u32).wrapping_mul(0x9e3779b9));
+            if h1 % 100 >= 60 { continue; }
+            let u = fr(e);
+            // ömür boyu aynı boy (yalnız doğarken ve kaybolurken kirlenir); çoğu küçük, arada iri
+            let z = (h1 >> 24 & 255) as f32 / 255.0;
+            let r = ((2.5 + 10.0 * z * z * z) * k).round();
+            if u > 0.75 { continue; }
+            let (x, y) = ((cx as f32 + (h1 >> 8 & 255) as f32 / 256.0) * g, (cy as f32 + (h1 >> 16 & 255) as f32 / 256.0) * g);
+            v.push(Damla { id: id << 1, x, y, r, uz: 1.0 });
+        }
+    }
+    // kayan damlalar: takıl-kay hareketi, arkada küçülen iz damlaları
+    for yl in yollar(t, w, h, k) {
+        if yl.y < h as f32 + yl.r { v.push(Damla { id: yl.id, x: yl.x(yl.y), y: yl.y, r: yl.r, uz: 1.5 }); }
+        let aralik = 2.2 * yl.r;
+        let mut n = (yl.y.min(h as f32 + aralik) / aralik).floor() as i32;
+        while n as f32 * aralik > -10.0 {
+            let yj = n as f32 * aralik;
+            n -= 1;
+            let Some(yas) = yl.yas(yj) else { continue };
+            if yas > IZ_OMUR { break; }
+            let rj = (yl.r * 0.3 * (1.0 - yas / IZ_OMUR)).round();
+            if rj >= 2.0 && yl.y - yj > yl.r * 1.5 {
+                v.push(Damla { id: yl.id | 0x800 | ((n + 1) & 0x7ff) as u32, x: yl.x(yj), y: yj, r: rj, uz: 1.0 });
+            }
+        }
+    }
+    v
+}
+
+/// Tiki bu karede gelen iz şeritleri (ekran kutusu): t0 önceki kare, t şimdiki (sn).
+fn iz_kutulari(t0: f32, t: f32, w: i32, h: i32, k: f32) -> Vec<[i32; 4]> {
+    yollar(t, w, h, k).iter().filter(|yl| ((t + yl.faz) / IZ_TIK).floor() != ((t0 + yl.faz) / IZ_TIK).floor()).filter_map(|yl| {
+        let ust = (yl.gecen - BUGU_YENI - IZ_TIK) / yl.p * yl.boy - 40.0 * yl.k; // bundan yukarısı çoktan buğulandı
+        let (y0, y1) = ((ust as i32).clamp(0, h), ((yl.y + yl.r) as i32 + 2).clamp(0, h));
+        (y0 < y1).then(|| [((yl.x0 - 8.0 * yl.k - yl.r) as i32 - 2).clamp(0, w), y0, ((yl.x0 + 8.0 * yl.k + yl.r) as i32 + 3).clamp(0, w), y1])
+    }).collect()
+}
+
+/// Buğunun sisi: `sisli`den (1/BUZ ölçekte tonlanmış bulanık) tamsayı bilineer örnek. `hazir` = karis(net, sis, bugu8);
+/// gömme ve `netle` aynı fonksiyonu kullanır, yoksa net piksel kayar.
+fn sis(sl: &[u32], w: i32, h: i32, x: i32, y: i32) -> u32 {
+    const _: () = assert!(BUZ == 4);
+    let (bw, bh) = (w / BUZ + 1, h / BUZ + 1);
+    // örnek merkezi (x + 0.5) / 4 - 0.5 = (2x - 3) / 8; ağırlık 1/8 adımla 0..224
+    let (nx, ny) = ((2 * x - 3).max(0), (2 * y - 3).max(0));
+    let (x0, y0) = ((nx >> 3).min(bw - 1), (ny >> 3).min(bh - 1));
+    let (x1, y1) = ((x0 + 1).min(bw - 1), (y0 + 1).min(bh - 1));
+    let (tx, ty) = ((nx & 7) as u32 * 32, (ny & 7) as u32 * 32);
+    let (a, b, c, d) = (sl[(y0 * bw + x0) as usize], sl[(y0 * bw + x1) as usize], sl[(y1 * bw + x0) as usize], sl[(y1 * bw + x1) as usize]);
+    let ch = |k: u32| ((((a >> k & 255) * (256 - tx) + (b >> k & 255) * tx) * (256 - ty) + ((c >> k & 255) * (256 - tx) + (d >> k & 255) * tx) * ty) >> 16) << k;
+    ch(16) | ch(8) | ch(0)
+}
+
+/// Buğulu pikselden net olanı geri çıkarır: q = net + (s - net) * b  =>  net = (q - s * b) / (1 - b). b en çok 191 (hata en çok x4).
+fn netle(q: u32, s: u32, b: u32) -> u32 {
+    let ch = |k: u32| (((q >> k & 255) as i32 * 255 - (s >> k & 255) as i32 * b as i32) / (255 - b as i32)).clamp(0, 255) as u32;
+    ch(16) << 16 | ch(8) << 8 | ch(0)
+}
+
+/// Kayan damlaların sildiği izler: r içinde buğulu pikseli nete doğru açar (20 sn'de yeniden buğulanır). Arayüz ve cam kart atlanır.
+fn iz_ciz(f: &mut Foto, c: &Canvas, dot: i32, r: [i32; 4], kay: (i32, i32), yl: &[Serit], cam: &[bool], t: f32) {
+    if f.bugu8 == 0 { return; }
+    let (w, h) = (f.w, f.h);
+    let yl: Vec<&Serit> = yl.iter().filter(|y| (y.x0 + 8.0 * y.k + y.r) as i32 >= r[0] && (y.x0 - 8.0 * y.k - y.r) as i32 <= r[2]).collect();
+    if yl.is_empty() { return; }
+    let mut izler: Vec<(f32, f32, f32)> = Vec::with_capacity(yl.len());
+    for y in r[1]..r[3] {
+        let fy = y as f32 + 0.5;
+        // satırdan geçen izler: (merkez x, yarı genişlik, silinme 0..1)
+        izler.clear();
+        izler.extend(yl.iter().filter_map(|l| {
+            let s = 1.0 - (l.yas(fy)? - l.gecikme(t)).max(0.0) / BUGU_YENI;
+            (s > 0.0).then(|| (l.x(fy), l.r * 0.85, s * s))
+        }));
+        let cy = ((y + kay.1) / dot).min(c.h - 1);
+        for &(cx, yg, s) in &izler {
+            for x in ((cx - yg) as i32).max(r[0])..((cx + yg) as i32 + 1).min(r[2]) {
+                let sil = s * (1.0 - ((x as f32 + 0.5 - cx).abs() - yg * 0.6) / (yg * 0.4)).clamp(0.0, 1.0);
+                if sil <= 0.01 { continue; }
+                let ci = (cy * c.w + ((x + kay.0) / dot).min(c.w - 1)) as usize;
+                if c.px[ci] >> 24 != 255 || cam.get(ci) == Some(&true) { continue; }
+                let i = (y * w + x) as usize;
+                let q = f.cikis[i];
+                f.cikis[i] = karis(q, netle(q, sis(&f.sisli, w, h, x, y), f.bugu8), (sil * 255.0) as u32);
+            }
+        }
+    }
+}
+
+/// Damlaları r içinde `cikis`a basar: damla arkasındaki geniş alanı ters ve net gösteren mercek, koyu kenar, sol üstte parıltı.
+/// Opak arayüzün altına basmaz; cam ve yazılar sonra üstüne gelir.
+fn damla_ciz(f: &mut Foto, c: &Canvas, dot: i32, r: [i32; 4], kay: (i32, i32), ds: &[Damla], gece: f32) {
+    let (w, h) = (f.w, f.h);
+    let parilti = 170.0 - 90.0 * gece;
+    for d in ds {
+        let b = d.kutu(w, h);
+        for y in b[1].max(r[1])..b[3].min(r[3]) {
+            let cy = ((y + kay.1) / dot).min(c.h - 1);
+            for x in b[0].max(r[0])..b[2].min(r[2]) {
+                let p = c.px[(cy * c.w + ((x + kay.0) / dot).min(c.w - 1)) as usize];
+                if p >> 24 == 0 { continue; }
+                let dx = (x as f32 + 0.5 - d.x) / d.r;
+                let dy = (y as f32 + 0.5 - d.y) / d.r;
+                let dy = if dy < 0.0 { dy / d.uz } else { dy };
+                let r2 = dx * dx + dy * dy;
+                if r2 >= 1.0 { continue; }
+                let rr = r2.sqrt();
+                let (sx, sy) = ((d.x - dx * d.r * 2.6) as i32, (d.y - dy * d.r * 2.6) as i32);
+                let (sx, sy) = (sx.clamp(0, w - 1), sy.clamp(0, h - 1));
+                let mut q = f.hazir[(sy * w + sx) as usize];
+                if f.bugu8 > 0 { q = netle(q, sis(&f.sisli, w, h, sx, sy), f.bugu8); } // damla buğuyu deler: arkası net
+                q = carp(q, (256.0 * (1.08 - 0.45 * r2 * r2)) as u32);
+                let s = 1.0 - ((dx + 0.35).powi(2) + (dy + 0.45).powi(2)) / 0.06;
+                if s > 0.0 { q = karis(q, 0xffffff, (s * parilti) as u32); }
+                let i = (y * w + x) as usize;
+                let a = ((1.0 - rr) * d.r).clamp(0.0, 1.0);
+                let taban = if p >> 24 == 255 { f.cikis[i] } else { f.hazir[i] };
+                f.cikis[i] = piksel(p, karis(taban, q, (a * 255.0) as u32));
+            }
+        }
+    }
 }
 
 // ---------- uçan araçlar (gerçekçi tema). Şartname ve ölçümler: Dayı ----------
@@ -3227,6 +3445,11 @@ fn birlestir(f: &mut Foto, c: &Canvas, dot: i32, r: [i32; 4], kay: (i32, i32), s
     let camda = |x: i32, y: i32| !cam.is_empty() && !bz.is_empty() && cam[cindeks(x, y)];
     // cam altındaki nesne: bulanığın içinden silik görünür
     let silik = |x: i32, y: i32, q: u32| if camda(x, y) { karis(buz(&bz, fw, fh, x, y), q, 70) } else { q };
+    // buğu: nesne net tabanla çizilip aynı sisle buğulanır (taban iki kez buğulanmasın)
+    let (bg8, sl) = (f.bugu8, std::mem::take(&mut f.sisli));
+    let pus = |x: i32, y: i32| (bg8 > 0 && !sl.is_empty()).then(|| sis(&sl, fw, fh, x, y));
+    let net = |q: u32, s: Option<u32>| s.map_or(q, |s| netle(q, s, bg8));
+    let bugula = |q: u32, s: Option<u32>| s.map_or(q, |s| karis(q, s, bg8));
     for y in r[1]..r[3] {
         let cy = ((y + kay.1) / dot).min(c.h - 1);
         let crow = &c.px[(cy * c.w) as usize..((cy + 1) * c.w) as usize];
@@ -3297,6 +3520,8 @@ fn birlestir(f: &mut Foto, c: &Canvas, dot: i32, r: [i32; 4], kay: (i32, i32), s
                 let i = (y * f.w + x) as usize;
                 // taban: suda dalgalı (kayığın yarı saydam kenarında durgun leke kalmasın)
                 let taban = match su_dx(&f.su, y) { Some((sa, sb, d, g)) if x >= sa && x < sb => carp(f.hazir[(y * f.w + (x + d).clamp(sa, sb - 1)) as usize], g), _ => f.hazir[i] };
+                let s = pus(x, y);
+                let taban = net(taban, s);
                 let q = canli_piksel(f, a, x, y, taban);
                 // gece farı: alacakaranlıkta yanar; hâle öndeki direğin üstüne taşar (maske köşeli keser)
                 let g = if far > 0.0 && !FARLAR[a.s].is_empty() {
@@ -3306,7 +3531,7 @@ fn birlestir(f: &mut Foto, c: &Canvas, dot: i32, r: [i32; 4], kay: (i32, i32), s
                 if q.is_none() && g <= 0.004 { continue; }
                 let mut q = q.unwrap_or(taban);
                 if g > 0.004 { let ch = |s: u32, c: usize| (((q >> s & 255) as f32 + FAR_RENK[c] * g).min(255.0) as u32) << s; q = ch(16, 0) | ch(8, 1) | ch(0, 2); }
-                f.cikis[i] = piksel(p, silik(x, y, q));
+                f.cikis[i] = piksel(p, silik(x, y, bugula(q, s)));
             }
         }
     }
@@ -3317,7 +3542,7 @@ fn birlestir(f: &mut Foto, c: &Canvas, dot: i32, r: [i32; 4], kay: (i32, i32), s
                 let p = cnokta(x, y);
                 if p >> 24 == 0 { continue; }
                 let i = (y * f.w + x) as usize;
-                if let Some(q) = kus_piksel(f, b, x, y, f.hazir[i], gece) { f.cikis[i] = piksel(p, silik(x, y, q)); }
+                if kus_piksel(f, b, x, y, f.hazir[i], gece).is_some() { let s = pus(x, y); if let Some(q) = kus_piksel(f, b, x, y, net(f.hazir[i], s), gece) { f.cikis[i] = piksel(p, silik(x, y, bugula(q, s))); } }
             }
         }
     }
@@ -3328,11 +3553,12 @@ fn birlestir(f: &mut Foto, c: &Canvas, dot: i32, r: [i32; 4], kay: (i32, i32), s
                 let p = cnokta(x, y);
                 if p >> 24 == 0 { continue; } // opak arayüzün altı
                 let i = (y * f.w + x) as usize;
-                if let Some(q) = arac_piksel(f, a, x, y, f.hazir[i], gece) { f.cikis[i] = piksel(p, silik(x, y, q)); }
+                if arac_piksel(f, a, x, y, f.hazir[i], gece).is_some() { let s = pus(x, y); if let Some(q) = arac_piksel(f, a, x, y, net(f.hazir[i], s), gece) { f.cikis[i] = piksel(p, silik(x, y, bugula(q, s))); } }
             }
         }
     }
     f.buzlu = bz;
+    f.sisli = sl;
     f.cam_onbellek = cc;
 }
 
@@ -3425,6 +3651,10 @@ impl App {
         }
         let f = self.foto.as_mut().unwrap();
         let (dly, sn) = (yumusak(dl), now.timestamp() as u32);
+        // camda yağmur: buğu `hazir`a gömülü, açılıp kapanınca foto yeniden kurulur
+        self.yagmur = match std::env::var("PANO_CAM").as_deref() { Ok("1") => true, Ok("0") => false, _ => matches!(code, 51..=67 | 80..=82 | 95..) };
+        let b8 = if self.yagmur { (bugu() * 255.0) as u32 } else { 0 };
+        if f.bugu8 != b8 { (f.bugu8, f.anahtar.0) = (b8, 255); }
         let anahtar = ((dly * ADIM as f32).round() as u8, hava_sinifi(code), gok_sinifi(code), minare);
         // tam ekran yalnız foto yeniden kurulunca ya da kayma değişince; saniyelik değişimler fark alanıyla
         let mut tam = false;
@@ -3484,8 +3714,20 @@ impl App {
         if sn != f.son_sn && gece > 0.0 { rs.extend(f.kutular.iter().copied()); }
         if gok_kirli { rs.push([0, 0, sw, f.gok_aralik.iter().map(|a| a.0 + 1).max().unwrap_or(sh).min(sh)]); }
         // su dalgası: her karede kanal yeniden birleştirilir (dalga duvar saatinden, durumsuz)
-        let su_t = (!f.su.is_empty()).then(|| (ms.rem_euclid(3_600_000)) as f32 / 1000.0);
-        if su_t.is_some() { rs.push(f.su_kutu); }
+        // faz SU_KARE'ye yuvarlanır: daha sık kare (damla, kart) suyu yeniden çizmez, yalnız faz değişince
+        let su_ms = ms.rem_euclid(3_600_000) / SU_KARE as i64 * SU_KARE as i64;
+        let su_t = (!f.su.is_empty()).then(|| su_ms as f32 / 1000.0);
+        if su_t.is_some() && su_ms != f.su_ms { rs.push(f.su_kutu); f.su_ms = su_ms; }
+        // camda yağmur damlaları: kutusu değişen damla (yeni, kayan, küçülen, silinen) yeniden birleşir
+        let damla = if self.yagmur { damlalar(ms, sw, sh, f.k) } else { vec![] };
+        let t_gun = ms.rem_euclid(86_400_000) as f32 / 1000.0;
+        let yol = if self.yagmur { yollar(t_gun, sw, sh, f.k) } else { vec![] };
+        if self.yagmur { rs.extend(iz_kutulari(f.iz_t, t_gun, sw, sh, f.k)); }
+        f.iz_t = t_gun;
+        let dk: HashMap<u32, [i32; 4]> = damla.iter().map(|d| (d.id, d.kutu(sw, sh))).collect();
+        for (id, k) in &dk { match f.son_damla.get(id) { Some(o) if o == k => {} Some(o) => { rs.push(*k); rs.push(*o) } None => rs.push(*k) } }
+        rs.extend(f.son_damla.iter().filter(|(id, _)| !dk.contains_key(id)).map(|(_, o)| *o));
+        f.son_damla = dk;
         if tam { rs.clear(); rs.push([0, 0, sw, sh]) }
         if !tam {
             let ekran = |k: R| [(k.x * dot - kay.0).max(0), (k.y * dot - kay.1).max(0), ((k.x + k.w) * dot - kay.0).min(sw), ((k.y + k.h) * dot - kay.1).min(sh)];
@@ -3499,11 +3741,14 @@ impl App {
             // uçuşu biten aracın son yeri temizlensin
             rs.extend(f.son_arac.iter().filter(|o| !simdi.iter().any(|n| n.0 == o.0)).map(|o| o.1));
         }
-        // kesişen alanlar birleşir (aynı piksel iki kez birleştirilmesin)
+        // kesişen alanlar, çevreleyen kutu iki alanın toplamından büyük değilse birleşir (zincirleme büyüyüp ekranı kaplamasın;
+        // kalan örtüşme iki kez çizilir, sonuç aynı)
+        let alan = |r: [i32; 4]| ((r[2] - r[0]).max(0) as i64) * ((r[3] - r[1]).max(0) as i64);
         let mut i = 0;
         while i < rs.len() {
             let a = rs[i];
-            if let Some(j) = (i + 1..rs.len()).find(|&j| { let b = rs[j]; a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3] }) {
+            if let Some(j) = (i + 1..rs.len()).find(|&j| { let b = rs[j]; a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
+                && alan([a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]) <= alan(a) + alan(b) }) {
                 let b = rs.swap_remove(j);
                 rs[i] = [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])];
             } else { i += 1; }
@@ -3516,9 +3761,11 @@ impl App {
                 for x in k.x.max(0)..(k.x + k.w).min(self.canvas.w) { cam[(y * self.canvas.w + x) as usize] = true; }
             }
         }
+        let olc_t = Instant::now();
         for &r in &rs {
             if r[0] >= r[2] || r[1] >= r[3] { continue; }
             birlestir(f, &self.canvas, dot, r, kay, sn, gece, su_t, &araclar, &canli, &kus, &cam, &self.text.camlar);
+            if self.yagmur { iz_ciz(f, &self.canvas, dot, r, kay, &yol, &cam, t_gun); damla_ciz(f, &self.canvas, dot, r, kay, &damla, gece); }
             let ortu = self.text.ortu.map(|(m, ny, nc)| ([m.x * dot - kay.0, m.y * dot - kay.1, (m.x + m.w) * dot - kay.0, (m.y + m.h) * dot - kay.1], ny, nc));
             camlar(f, &self.canvas, &self.text.camlar, dot, r, kay, ortu.map(|o| (o.0, o.2)));
             if let (Some(y), Some(l)) = (&mut self.yazici, &self.text.kayit) { yazilar(&mut f.cikis, sw, sh, y, l, dot, r, kay, ortu.map(|o| (o.0, o.1))); }
@@ -3533,6 +3780,15 @@ impl App {
         o.3 = kay;
         self.onceki = Some(o);
         win.sun(&f.cikis, sw as usize, sh as usize, Some(&rs));
+        // deneme: PANO_OLC=1 5 sn'de bir kare, dikdörtgen, alan ve çizim süresi (stderr)
+        if std::env::var("PANO_OLC").is_ok() {
+            thread_local!(static O: std::cell::Cell<(u32, usize, i64, f64, i64)> = const { std::cell::Cell::new((0, 0, 0, 0.0, 0)) });
+            O.with(|o| {
+                let (n, r, a, t, bas) = o.get();
+                let (n, r, a, t) = (n + 1, r + rs.len(), a + rs.iter().map(|r| ((r[2] - r[0]).max(0) * (r[3] - r[1]).max(0)) as i64).sum::<i64>(), t + olc_t.elapsed().as_secs_f64());
+                if ms - bas >= 5000 { eprintln!("olc kare/sn {:.1} rect/kare {:.0} Mpx/sn {:.2} ms/kare {:.2} cizim% {:.1}", n as f64 / 5.0, r as f64 / n as f64, a as f64 / 5e6, t * 1e3 / n as f64, t / 5.0 * 100.0); o.set((0, 0, 0, 0.0, ms)); } else { o.set((n, r, a, t, bas)); }
+            });
+        }
     }
 }
 
@@ -3630,6 +3886,7 @@ impl ApplicationHandler for App {
         let canli = if kus { Some(CANLI_KARE_MIN) } else { canli };
         // su dalgası: gerçekçi temada hep en çok SU_KARE aralıkla
         let canli = if gercek { Some(canli.map_or(SU_KARE, |c| c.min(SU_KARE))) } else { canli };
+        let canli = if gercek && self.yagmur { canli.map(|c| c.min(DAMLA_KARE)) } else { canli };
         if kart || ucus || canli.is_some() || (self.tema == 0 && (0..SAHNE_MS).contains(&sp)) { // kayma, geliş zıplaması, uçan araç, şehir sahnesi
             // ~30 fps: kare zamanı gelmeden yeniden çizme. Eskiden her about_to_wait'te request_redraw vardı,
             // redraw da about_to_wait'i tetiklediği için animasyon pencerelerinde döngü kare sınırı olmadan dönüyordu (%85-100 CPU)
@@ -3670,6 +3927,7 @@ fn main() {
         kart_var: false,
         birak: false,
         vakitler: None,
+        yagmur: false,
     };
     if let Some((i, sz)) = std::fs::read_to_string(ayar_yolu()).ok().and_then(|s| ayar_oku(&s)) { app.basla(i, sz) }
     EventLoop::new().unwrap().run_app(&mut app).unwrap();
@@ -3678,6 +3936,30 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bugu_netle_geri_alir() {
+        // b en çok 191: kanal hatası 1/(1-b) ile büyür, birkaç seviyeyi geçmemeli
+        for b in [64u32, 140, 191] {
+            for (q, s) in [(0x102030, 0xd6dce4), (0xff8000, 0x353a52), (0x7d889e, 0x7d889e), (0xffffff, 0)] {
+                let n = netle(karis(q, s, b), s, b);
+                for k in [0, 8, 16] { assert!(((n >> k & 255) as i32 - (q >> k & 255) as i32).abs() <= 4, "b {b} q {q:06x} n {n:06x}"); }
+            }
+        }
+    }
+
+    #[test]
+    fn damlalar_ekranda_ve_tekil() {
+        for ms in [0, 12_345, 3_600_000, 86_399_000] {
+            let ds = damlalar(ms, 2940, 1654, 1.07);
+            assert!(ds.len() > 50, "az damla: {}", ds.len());
+            let mut ids: Vec<u32> = ds.iter().map(|d| d.id).collect();
+            ids.sort();
+            ids.dedup();
+            assert_eq!(ids.len(), ds.len(), "aynı id iki damlada");
+            for d in &ds { let k = d.kutu(2940, 1654); assert!(k[0] <= k[2] && k[1] <= k[3] && k[2] <= 2940 && k[3] <= 1654); }
+        }
+    }
 
     #[test]
     fn prayer_logic() {
