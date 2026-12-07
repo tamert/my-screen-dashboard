@@ -876,8 +876,8 @@ fn wrap(s: &str, w: i32, max: usize, mut adv: impl FnMut(char) -> i32) -> Vec<St
 
 // ---------- kartlar: Şaziye bir şey yazmıyorken Şaziye alanında kayarak döner ----------
 
-const KART_MS: i64 = 8000; // kart başına süre
-const KAYMA_MS: i64 = 600; // sondaki kayma animasyonu
+const KART_MS: i64 = 12000; // kart başına süre (kayma 1.4 Mpx cam kart, 30 fps: 8 sn çok sıktı)
+const KAYMA_MS: i64 = 400; // sondaki kayma animasyonu (30 fps, 12 kare)
 
 /// 12x12 piksel ikonlar (pal() harfleri).
 const IKON_PARA: [&str; 12] = [
@@ -3900,7 +3900,7 @@ impl ApplicationHandler for App {
             if let Some(w) = &self.win { w.window.request_redraw(); }
         }
         // kartlar kayarken ~30 fps, yoksa bir sonraki saniye başına kadar uyu: CPU ~0
-        // (tam saniyeye kadar uyumak kaymayı atlıyordu: kayma 7.4 sn'de başlar, uyku 7.0'dan 8.0'a gider)
+        // (tam saniyeye kadar uyumak kaymayı atlıyordu: kayma 11.6 sn'de başlar, uyku 11.0'dan 12.0'a gider)
         let f = now.timestamp_millis() % KART_MS;
         let bas = KART_MS - KAYMA_MS;
         let sp = now.timestamp_millis() % DONGU - SAHNE;
