@@ -3431,6 +3431,10 @@ fn kus_piksel(f: &Foto, b: &Kus, x: i32, y: i32, foto: u32, gece: f32) -> Option
 }
 
 /// Burn-in: arayüz katmanı 4 dakikada bir 2 ekran px kayar, 8 konumlu döngü. Fotoğraf yerinde kalır.
+/// PANO_OLC aşama süreleri (ns): birlestir, iz, damla (cam ve yazı dahil), sun.
+static ASAMA: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+fn asama_ekle(i: usize, d: Duration) { ASAMA[i].fetch_add(d.as_nanos() as u64, std::sync::atomic::Ordering::Relaxed); }
+
 const KAYMA: [(i32, i32); 8] = [(0, 0), (2, 0), (4, 2), (4, 4), (2, 4), (0, 4), (0, 2), (2, 2)];
 
 /// Ekran dikdörtgeni r'yi (x0, y0, x1, y1) canvas + hazır fotoğraftan `cikis`a kurar, sonra gece efektlerini uygular.
@@ -3724,7 +3728,9 @@ impl App {
         if gok_kirli { rs.push([0, 0, sw, ((GOK_KAYAN * f.k - f.oy).ceil() as i32 + 1).clamp(0, f.gok_aralik.iter().map(|a| a.0 + 1).max().unwrap_or(sh).min(sh))]); }
         // su dalgası: her karede kanal yeniden birleştirilir (dalga duvar saatinden, durumsuz)
         // faz SU_KARE'ye yuvarlanır: daha sık kare (damla, kart) suyu yeniden çizmez, yalnız faz değişince
-        let su_ms = ms.rem_euclid(3_600_000) / SU_KARE as i64 * SU_KARE as i64;
+        // yağmurda buğunun altında dalga zor seçilir: 2.5 fps (içinden geçen iz ve damlalar da yarı sıklıkta yeniden çizilir)
+        let su_kare = if self.yagmur { 2 * SU_KARE } else { SU_KARE } as i64;
+        let su_ms = ms.rem_euclid(3_600_000) / su_kare * su_kare;
         let su_t = (!f.su.is_empty()).then(|| su_ms as f32 / 1000.0);
         if su_t.is_some() && su_ms != f.su_ms { rs.push(f.su_kutu); f.su_ms = su_ms; }
         // camda yağmur damlaları: kutusu değişen damla (yeni, kayan, küçülen, silinen) yeniden birleşir
@@ -3773,8 +3779,13 @@ impl App {
         let olc_t = Instant::now();
         for &r in &rs {
             if r[0] >= r[2] || r[1] >= r[3] { continue; }
+            let t0 = Instant::now();
             birlestir(f, &self.canvas, dot, r, kay, sn, gece, su_t, &araclar, &canli, &kus, &cam, &self.text.camlar);
-            if self.yagmur { iz_ciz(f, &self.canvas, dot, r, kay, &yol, &cam, t_gun); damla_ciz(f, &self.canvas, dot, r, kay, &damla, gece); }
+            let t1 = Instant::now();
+            if self.yagmur { iz_ciz(f, &self.canvas, dot, r, kay, &yol, &cam, t_gun); }
+            let t2 = Instant::now();
+            if self.yagmur { damla_ciz(f, &self.canvas, dot, r, kay, &damla, gece); }
+            asama_ekle(0, t1 - t0); asama_ekle(1, t2 - t1); asama_ekle(2, t2.elapsed());
             let ortu = self.text.ortu.map(|(m, ny, nc)| ([m.x * dot - kay.0, m.y * dot - kay.1, (m.x + m.w) * dot - kay.0, (m.y + m.h) * dot - kay.1], ny, nc));
             camlar(f, &self.canvas, &self.text.camlar, dot, r, kay, ortu.map(|o| (o.0, o.2)));
             if let (Some(y), Some(l)) = (&mut self.yazici, &self.text.kayit) { yazilar(&mut f.cikis, sw, sh, y, l, dot, r, kay, ortu.map(|o| (o.0, o.1))); }
@@ -3788,14 +3799,21 @@ impl App {
         o.2.clear(); o.2.extend_from_slice(&self.text.camlar);
         o.3 = kay;
         self.onceki = Some(o);
+        let t = Instant::now();
         win.sun(&f.cikis, sw as usize, sh as usize, Some(&rs));
+        asama_ekle(3, t.elapsed());
         // deneme: PANO_OLC=1 5 sn'de bir kare, dikdörtgen, alan ve çizim süresi (stderr)
         if std::env::var("PANO_OLC").is_ok() {
             thread_local!(static O: std::cell::Cell<(u32, usize, i64, f64, i64)> = const { std::cell::Cell::new((0, 0, 0, 0.0, 0)) });
             O.with(|o| {
                 let (n, r, a, t, bas) = o.get();
                 let (n, r, a, t) = (n + 1, r + rs.len(), a + rs.iter().map(|r| ((r[2] - r[0]).max(0) * (r[3] - r[1]).max(0)) as i64).sum::<i64>(), t + olc_t.elapsed().as_secs_f64());
-                if ms - bas >= 5000 { eprintln!("olc kare/sn {:.1} rect/kare {:.0} Mpx/sn {:.2} ms/kare {:.2} cizim% {:.1}", n as f64 / 5.0, r as f64 / n as f64, a as f64 / 5e6, t * 1e3 / n as f64, t / 5.0 * 100.0); o.set((0, 0, 0, 0.0, ms)); } else { o.set((n, r, a, t, bas)); }
+                if ms - bas >= 5000 {
+                    let yz = |i: usize| ASAMA[i].swap(0, std::sync::atomic::Ordering::Relaxed) as f64 / 5e9 * 100.0;
+                    eprintln!("olc kare/sn {:.1} rect/kare {:.0} Mpx/sn {:.2} ms/kare {:.2} cizim% {:.1} | birlestir% {:.1} iz% {:.1} damla% {:.1} sun% {:.1}",
+                        n as f64 / 5.0, r as f64 / n as f64, a as f64 / 5e6, t * 1e3 / n as f64, t / 5.0 * 100.0, yz(0), yz(1), yz(2), yz(3));
+                    o.set((0, 0, 0, 0.0, ms));
+                } else { o.set((n, r, a, t, bas)); }
             });
         }
     }
