@@ -2120,6 +2120,7 @@ struct App {
     birak: bool,          // piksel temaya dönüldü: ilk present'ten sonra (son tam boy tampon da düşünce) bellek geri verilsin
     vakitler: Option<[u32; 6]>, // son redraw'daki vakitler: about_to_wait kuş kontrolünde kilit almasın
     yagmur: bool,         // camda damla var: about_to_wait DAMLA_KARE ile uyansın
+    ortulu: bool,         // pencere görünmüyor (başka pencere üstte, ekran uykuda): çizim yok
 }
 
 // ---------- şehir sahnesi: ekranda kalıcı iz olmasın diye dakikada bir pano sağa kayar, şehir gelir ----------
@@ -2584,7 +2585,7 @@ impl Foto {
                 Sprite { w, h: hh, renk, alfa }
             }).collect();
             let park = Canli { r: 0, s: 7, yon: 1.0, x: 1191.0, y: 1098.0, olc: 1.0, opak: 1.0, yol: Yol::Park };
-            let k = park.kutu(self);
+            let k = park.kutu(self, false);
             for y in k[1]..k[3] {
                 for x in k[0]..k[2] {
                     let i = (y * self.w + x) as usize;
@@ -2880,7 +2881,7 @@ fn derece(p: u32, ton: u32, hava: u8) -> u32 {
 
 const DAMLA_KARE: u64 = 100; // ms: kayan damlalar 10 fps
 const DAMLA_HUCRE: f32 = 42.0; // sabit damla ızgarası, kaynak px
-const KAYAN: u32 = 12; // kayan damla şeridi
+const KAYAN: u32 = 7; // kayan damla şeridi (12 çok kalabalıktı)
 const IZ_OMUR: f32 = 6.0; // sn: kayan damlanın arkasında kalan iz damlalarının küçülüp kaybolması
 const BUGU_YENI: f32 = 20.0; // sn: damlanın sildiği iz bu sürede yeniden buğulanır
 const IZ_TIK: f32 = 3.0; // sn: iz şeridi bu aralıkla, şeritler sırayla yeniden buğulanır (yaş şeridin son tikinden)
@@ -3294,12 +3295,13 @@ impl Canli {
         Canli { r, s, yon: if ayna { -1.0 } else { 1.0 }, x, y, olc, opak, yol }
     }
     /// Kirli dikdörtgen, ekran px [x0, y0, x1, y1].
-    fn kutu(&self, f: &Foto) -> [i32; 4] {
+    /// far: hâle ve huzme payı (yalnız far yanarken; gündüz kutu gövde kadar).
+    fn kutu(&self, f: &Foto, far: bool) -> [i32; 4] {
         let (_, _, w, h, bx, by) = CANLI_SPRITE[self.s];
         let (xa, xb) = (self.x + self.yon * (0.0 - bx) * self.olc, self.x + self.yon * (w as f32 - bx) * self.olc);
         let mut k = [xa.min(xb) - 2.0, self.y - by * self.olc - 2.0, xa.max(xb) + 2.0, self.y + (h as f32 - by) * self.olc + 2.0];
         // far hâlesi ve huzmesi gövdenin dışına taşar
-        if !FARLAR[self.s].is_empty() { let p = FAR_HUZME * self.olc; k = [k[0] - p, k[1] - p * 0.3, k[2] + p, k[3] + p]; }
+        if far && !FARLAR[self.s].is_empty() { let p = FAR_HUZME * self.olc; k = [k[0] - p, k[1] - p * 0.3, k[2] + p, k[3] + p]; }
         let e = |v: f32, o: f32, m: i32| ((v * f.k - o) as i32).clamp(0, m);
         [e(k[0], f.ox, f.w), e(k[1], f.oy, f.h), (e(k[2], f.ox, f.w) + 1).min(f.w), (e(k[3], f.oy, f.h) + 1).min(f.h)]
     }
@@ -3353,6 +3355,11 @@ fn canli_araligi(ms: i64, k: f32) -> Option<u64> {
 
 /// Ekran pikselindeki canlı rengi `foto` üstüne; değişmezse None. Ters eşleme, çift doğrusal.
 fn canli_piksel(f: &Foto, c: &Canli, x: i32, y: i32, foto: u32) -> Option<u32> {
+    canli_renk(f, c, x, y).map(|(q, a)| karis(foto, q, a))
+}
+
+/// Canlının x, y pikselindeki rengi ve alfası (taban gerekmez: boş piksel tabanı hesaplatmasın).
+fn canli_renk(f: &Foto, c: &Canli, x: i32, y: i32) -> Option<(u32, u32)> {
     let (kx, ky) = ((x as f32 + 0.5 + f.ox) / f.k, (y as f32 + 0.5 + f.oy) / f.k);
     if c.yol == Yol::Kayik && c.y < 1045.0 && ky < 1039.0 { return None; } // taban köprüye varınca altına girer; önündeyken köprünün üstüne çizilir
     let sp = f.canli.get(c.s)?;
@@ -3368,7 +3375,7 @@ fn canli_piksel(f: &Foto, c: &Canli, x: i32, y: i32, foto: u32) -> Option<u32> {
     if matches!(c.yol, Yol::Cadde | Yol::Cift) { al = al * f.on.kapsam(kx, ky) as f32 / 255.0; }
     if al < 8.0 { return None; }
     let ch = |s: u32| (0..4).map(|q| (sp.renk[j[q]] >> s & 255) as f32 * ws[q]).sum::<f32>().round() as u32;
-    Some(karis(foto, ch(16) << 16 | ch(8) << 8 | ch(0), (al as u32).min(255)))
+    Some((ch(16) << 16 | ch(8) << 8 | ch(0), (al as u32).min(255)))
 }
 
 /// Kuş sürüsü: vakit girince kubbenin arkasından 7 kuş, 13 sn. (kaynak x, y, ölçek, kanat pozu)
@@ -3512,24 +3519,25 @@ fn birlestir(f: &mut Foto, c: &Canvas, dot: i32, r: [i32; 4], kay: (i32, i32), s
     // canlılar (yerde, uçanların altında) ve kuşlar: aynı desen, taban `hazir`, opak arayüzün altı atlanır
     let far = (gece * 1.5).min(1.0);
     for a in canlilar {
-        let k = a.kutu(f);
+        let k = a.kutu(f, far > 0.0);
         for y in k[1].max(r[1])..k[3].min(r[3]) {
+            let su = su_dx(&f.su, y); // satırın dalgası bir kez
             for x in k[0].max(r[0])..k[2].min(r[2]) {
                 let p = cnokta(x, y);
                 if p >> 24 == 0 { continue; }
                 let i = (y * f.w + x) as usize;
-                // taban: suda dalgalı (kayığın yarı saydam kenarında durgun leke kalmasın)
-                let taban = match su_dx(&f.su, y) { Some((sa, sb, d, g)) if x >= sa && x < sb => carp(f.hazir[(y * f.w + (x + d).clamp(sa, sb - 1)) as usize], g), _ => f.hazir[i] };
-                let s = pus(x, y);
-                let taban = net(taban, s);
-                let q = canli_piksel(f, a, x, y, taban);
+                let renk = canli_renk(f, a, x, y);
                 // gece farı: alacakaranlıkta yanar; hâle öndeki direğin üstüne taşar (maske köşeli keser)
                 let g = if far > 0.0 && !FARLAR[a.s].is_empty() {
                     let (kx, ky) = ((x as f32 + 0.5 + f.ox) / f.k, (y as f32 + 0.5 + f.oy) / f.k);
                     far_isik(a, kx, ky) * far
                 } else { 0.0 };
-                if q.is_none() && g <= 0.004 { continue; }
-                let mut q = q.unwrap_or(taban);
+                if renk.is_none() && g <= 0.004 { continue; }
+                // taban: suda dalgalı (kayığın yarı saydam kenarında durgun leke kalmasın)
+                let taban = match su { Some((sa, sb, d, g)) if x >= sa && x < sb => carp(f.hazir[(y * f.w + (x + d).clamp(sa, sb - 1)) as usize], g), _ => f.hazir[i] };
+                let s = pus(x, y);
+                let taban = net(taban, s);
+                let mut q = renk.map_or(taban, |(q, a)| karis(taban, q, a));
                 if g > 0.004 { let ch = |s: u32, c: usize| (((q >> s & 255) as f32 + FAR_RENK[c] * g).min(255.0) as u32) << s; q = ch(16, 0) | ch(8, 1) | ch(0, 2); }
                 f.cikis[i] = piksel(p, silik(x, y, bugula(q, s)));
             }
@@ -3675,7 +3683,7 @@ impl App {
         let kus: Vec<Kus> = kus_zamani(ms, now.num_seconds_from_midnight() as i64 * 1000 + now.timestamp_subsec_millis() as i64, vakitler).map_or(vec![], kuslar);
         // anahtarlar: uçan araç rota no, canlı 10 + rota, kuş 100 + sıra
         let simdi: Vec<(usize, [i32; 4])> = araclar.iter().map(|a| (a.rota, a.kutu(f, gece)))
-            .chain(canlilar(ms).iter().zip(&canli).map(|((r, _), c)| (10 + r, c.kutu(f))))
+            .chain(canlilar(ms).iter().zip(&canli).map(|((r, _), c)| (10 + r, c.kutu(f, gece > 0.0))))
             .chain(kus.iter().enumerate().map(|(j, b)| (100 + j, b.kutu(f)))).collect();
         // saniye içindeki ara karelerde yalnız değişen dikdörtgenler: kart (kayma/zıplama), menü, araçların önceki ∪ şimdiki yeri
         let mut rs: Vec<[i32; 4]> = vec![];
@@ -3712,7 +3720,8 @@ impl App {
         }
         // gece neonları saniyede bir; bulut kayması yalnız gök bandı
         if sn != f.son_sn && gece > 0.0 { rs.extend(f.kutular.iter().copied()); }
-        if gok_kirli { rs.push([0, 0, sw, f.gok_aralik.iter().map(|a| a.0 + 1).max().unwrap_or(sh).min(sh)]); }
+        // kısmi gok_kur yalnız kayan üst bandı (kaynak y < GOK_KAYAN) yazar
+        if gok_kirli { rs.push([0, 0, sw, ((GOK_KAYAN * f.k - f.oy).ceil() as i32 + 1).clamp(0, f.gok_aralik.iter().map(|a| a.0 + 1).max().unwrap_or(sh).min(sh))]); }
         // su dalgası: her karede kanal yeniden birleştirilir (dalga duvar saatinden, durumsuz)
         // faz SU_KARE'ye yuvarlanır: daha sık kare (damla, kart) suyu yeniden çizmez, yalnız faz değişince
         let su_ms = ms.rem_euclid(3_600_000) / SU_KARE as i64 * SU_KARE as i64;
@@ -3841,7 +3850,8 @@ impl ApplicationHandler for App {
                 }
                 if let Some(w) = &self.win { w.window.request_redraw() }
             }
-            WindowEvent::RedrawRequested => self.redraw(),
+            WindowEvent::RedrawRequested => if !self.ortulu { self.redraw() },
+            WindowEvent::Occluded(o) => { self.ortulu = o; if !o && let Some(w) = &self.win { w.window.request_redraw() } }
             WindowEvent::Resized(_) => if let Some(w) = &self.win { w.window.request_redraw() },
             _ => {}
         }
@@ -3926,6 +3936,7 @@ fn main() {
         kare: Instant::now(),
         kart_var: false,
         birak: false,
+        ortulu: false,
         vakitler: None,
         yagmur: false,
     };
