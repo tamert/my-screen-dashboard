@@ -61,6 +61,7 @@ Pano bu dosyaları okur, yoksa ilgili kart görünmez.
 | `PANO_HIZ=N` | Gerçek 1 saniye N dakika sayılır, gün hızla akar, hava 2 saatte bir değişir |
 | `PANO_CAM=1` / `0` | Buğulu cam efektini havadan bağımsız açar ya da kapatır |
 | `PANO_BUGU=0.55` | Buğunun yoğunluğu, 0 ile 0.75 arası |
+| `PANO_LG=eski` | Kartlarda yeni liquid glass camı yerine eski liquidGL camını kullanır |
 | `PANO_MINARE=1` | Minare kandilini her gece yakar |
 | `PANO_KUS=1` | Kuş sürüsünü 20 saniyede bir uçurur |
 | `PANO_OLC=1` | 5 saniyede bir kare sayısını, çizilen alanı ve çizim süresini stderr'e yazar |
