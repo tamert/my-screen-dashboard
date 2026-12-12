@@ -18,6 +18,10 @@ Yağmur yağarken sahneye buğulu bir camın arkasından bakılır. Camda küç�
 |---|---|
 | ![Yağmurlu](ekran/yagmurlu.jpg) | ![Yağmurlu gece](ekran/yagmurlu_gece.jpg) |
 
+Mübarek gecelerde ve Perşembe akşamları minare kandili yanar: minarenin gövdesinde noktalı LED şeritler, şerefelerde çelenkler ve çevresinde hafif bir hâle. Aşağıdaki görüntü yağmurlu bir mübarek gece.
+
+![Yağmurlu mübarek gece](ekran/mubarek_gece.jpg)
+
 ## Panoda neler var
 
 - Namaz vakitleri, sıradaki vakte kalan süre, Ramazan'da iftar ve sahur sayacı ([Aladhan](https://aladhan.com/prayer-times-api), Diyanet yöntemi)
@@ -25,6 +29,8 @@ Yağmur yağarken sahneye buğulu bir camın arkasından bakılır. Camda küç�
 - Altın, dolar ve euro ([Truncgil Finans](https://finans.truncgil.com))
 - Dönüşümlü kartlar: dünkü commit sayısı, Loki hata özeti, ClickUp'ta biten ve açık işler
 - Şaziye köşesi: masaüstü asistanının ruh hali ve 64x64 piksel çizimi
+
+Kartlar liquid glass camdan: arkadaki şehir kart kenarlarında hafifçe bükülür, kenarda ince bir renk saçağı ve köşelerde parlama olur. Fare bir kartın üstüne gelince o kartın kırılması kısa bir an güçlenir, fare ayrılınca eski haline döner. Cam, Amir Mushich'in [Liquid Glass](https://amirmushich.com/lab/liquid-glass/) WebGL shader'ının CPU'ya uyarlanmış hali.
 
 Ekranda iz kalmasın diye arayüz katmanı 4 dakikada bir 2 piksel kayar.
 
