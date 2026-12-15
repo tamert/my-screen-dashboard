@@ -751,7 +751,8 @@ fn yazilar(o: &mut [u32], ow: i32, oh: i32, y: &mut Yazici, l: &[Yazi], dot: i32
             if let Some((gc, ga)) = golge {
                 bas(o, ow, k, bl, m.width + 2 * rr, gx - *rr as i32 + ofs, gy - *rr as i32 + ofs, &|_| gc, ga, sol);
             }
-            bas(o, ow, k, b, m.width, gx, gy, &renk, 255, sol);
+            // tek karakterde rengin üst baytı saydamlık (0 opak)
+            bas(o, ow, k, b, m.width, gx, gy, &renk, if t.s.chars().count() == 1 { 255 - (top >> 24) } else { 255 }, sol);
         }
         }
     }
@@ -1789,11 +1790,11 @@ fn draw(c: &mut Canvas, t: &mut Text, d: &Data, z: Option<&Saziye>, now: DateTim
                 // gerçekçi: şimdiki saatin çubuğunun üstünde küçük aşağı üçgen
                 if gercek && i as u32 == now.hour() {
                     let olc = 0.5;
-                    (t.olcek, t.golge) = (olc, Some(0xb0_0a1430));
+                    (t.olcek, t.golge) = (olc, (dl <= esik).then_some(0xb0_0a1430)); // gündüz gölgesiz
                     // taban çizgisi çubuğun 1 birim üstünde (küçültülen yazı kutuda dikey ortalanır)
                     let oy = (by - 1 - CAP + ((1.0 - YAZI * olc) * CAP as f32 / 2.0) as i32).max(bars.y - DOLGU - 2);
-                    // renk o saatin derecesinden: 5° ve altı mavi, 30° ve üstü pembe (min/maks renklerinin parlağı)
-                    let r = mix(ink(0xb8e0ff, 0x1a7ab0), ink(0xff9cc0, 0xe0365a), ((v - 5.0) / 25.0) as f32);
+                    // renk o saatin derecesinden: 5° ve altı mavi, 30° ve üstü pembe (min/maks renklerinin parlağı), gündüz %50 saydam
+                    let r = ink(0, 0x80 << 24) | mix(ink(0xb8e0ff, 0x1a7ab0), ink(0xff9cc0, 0xe0365a), ((v - 5.0) / 25.0) as f32);
                     t.hizali(1, c, "▼", bx, oy, 1, r, r);
                     // kutu çubukla aynı genişlikte: üçgen ekran çözünürlüğünde çubuğun tam ortasına oturur
                     if let Some(y) = t.kayit.as_mut().and_then(|l| l.last_mut()) { y.w = (bw - 1).max(1); }
