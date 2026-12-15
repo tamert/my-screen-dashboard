@@ -59,6 +59,26 @@ struct Data {
     prayers: Option<Prayers>,
     weather: Option<Weather>,
     piyasa: Option<[(f64, f64); 3]>, // gram altın, dolar, euro: (satış, günlük değişim %)
+    toplanti: Vec<(u32, String, u8)>, // bugünün toplantıları: (başlangıç dakikası, ad, platform), Şaziye'nin takvim.py'sinden
+}
+
+/// Toplantı platformu (linkten): 0 diğer, 1 Meet, 2 Teams, 3 Zoom
+const MEET: u8 = 1;
+const TEAMS: u8 = 2;
+const ZOOM: u8 = 3;
+const TOPLANTI_YAZI: f32 = 0.8; // toplantı çipinde yazı, vakit çipine göre
+
+/// Şaziye'nin takvim.py çıktısı ([{"title","start":"HH:MM","link",..}]) -> (dakika, ad, platform)
+fn parse_toplanti(v: &Value) -> Vec<(u32, String, u8)> {
+    let platform = |l: &str| if l.contains("meet.google.com") { MEET } else if l.contains("teams.") { TEAMS } else if l.contains("zoom.us") { ZOOM } else { 0 };
+    v.as_array().map_or(vec![], |l| l.iter().filter_map(|e| Some((hm(e["start"].as_str()?)?, e["title"].as_str()?.to_string(), platform(e["link"].as_str().unwrap_or(""))))).collect())
+}
+
+/// Hafta içi 09-18 arası, bugünün henüz başlamamış ilk toplantısı: ad, kalan dakika, saat, platform
+fn siradaki_toplanti(l: &[(u32, String, u8)], now: DateTime<Local>) -> Option<(&str, u32, u32, u8)> {
+    let m = now.hour() * 60 + now.minute();
+    if now.weekday().num_days_from_monday() > 4 || !(540..1080).contains(&m) { return None; }
+    l.iter().filter(|(b, ..)| *b > m).min_by_key(|(b, ..)| *b).map(|(b, ad, p)| (ad.as_str(), b - m, *b, *p))
 }
 
 fn parse_piyasa(v: &Value) -> Option<[(f64, f64); 3]> {
@@ -99,6 +119,7 @@ fn parse_weather(v: &Value) -> Option<Weather> {
 }
 
 fn spawn_fetcher(data: Arc<Mutex<Data>>, (_, lat, lon): (&str, f32, f32)) {
+    let takvim = data.clone();
     thread::spawn(move || loop {
         let tarih = Local::now().format("%d-%m-%Y");
         let p = get(&format!("https://api.aladhan.com/v1/timings/{tarih}?latitude={lat}&longitude={lon}&method=13")).as_ref().and_then(parse_prayers);
@@ -113,6 +134,15 @@ fn spawn_fetcher(data: Arc<Mutex<Data>>, (_, lat, lon): (&str, f32, f32)) {
         }
         // ponytail: gece yarısından sonra en geç 30 dk dünün vakitleri görünür
         thread::sleep(Duration::from_secs(if ok { 1800 } else { 60 }));
+    });
+    // toplantılar: Şaziye'nin Google takvim betiği, 5 dk'da bir (saziye.txt -> Saziye/veri/pano.txt, betik Saziye/entegrasyonlar/)
+    thread::spawn(move || loop {
+        let betik = std::fs::canonicalize(std::path::Path::new(&std::env::var("HOME").unwrap_or_default()).join(".config/dashboard/saziye.txt"))
+            .ok().and_then(|p| Some(p.parent()?.parent()?.join("entegrasyonlar/takvim.py")));
+        let l = betik.filter(|b| b.exists()).and_then(|b| std::process::Command::new("/usr/bin/python3").arg(b).output().ok())
+            .filter(|o| o.status.success()).and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok()).map(|v| parse_toplanti(&v));
+        if let Some(l) = l { takvim.lock().unwrap().toplanti = l; }
+        thread::sleep(Duration::from_secs(300));
     });
 }
 
@@ -436,8 +466,8 @@ struct Yazici {
 
 impl Yazici {
     fn yukle(piksel: &fontdue::Font) -> Yazici {
-        // SF Rounded Bold: Apple fontu repoya gömülmez, install.sh sistemdeki değişken fonttan kalın kopyasını üretir; yoksa Nunito
-        let sf = std::fs::read(ayar_yolu().with_file_name("sf_rounded_bold.ttf")).ok().and_then(|b| fontdue::Font::from_bytes(b, Default::default()).ok());
+        // SF Rounded 500: Apple fontu repoya gömülmez, install.sh sistemdeki değişken fonttan orta kalın kopyasını üretir; yoksa Nunito
+        let sf = std::fs::read(ayar_yolu().with_file_name("sf_rounded.ttf")).ok().and_then(|b| fontdue::Font::from_bytes(b, Default::default()).ok());
         let font = sf.unwrap_or_else(|| fontdue::Font::from_bytes(NUNITO, Default::default()).expect("Nunito-Bold.ttf"));
         let oran = font.metrics('H', 100.0).height as f32 / 100.0;
         let ikon = fontdue::Font::from_bytes(IKON_FONT, Default::default()).expect("MaterialSymbolsRounded-subset.ttf");
@@ -1032,7 +1062,7 @@ const NANE_K: (u32, u32) = (0x0f9e8a, 0x0b7a6c); // gündüz/açık cam
 const PEMBE: u32 = 0xff5f9e;
 const DOLGU: i32 = 3;
 const KOSE: f32 = 4.5;
-const YAZI: f32 = 0.78; // gerçekçi temada yazılar kutularına göre biraz küçük (saat gibi dev yazılar hariç), dikeyde ortalı
+const YAZI: f32 = 0.74; // gerçekçi temada yazılar kutularına göre biraz küçük (saat gibi dev yazılar hariç), dikeyde ortalı
 const BUZ: i32 = 4;   // cam arkası bulanığı: küçültme katı
 const BUZ_R: i32 = 2; // ve küçük ölçekte kutu yarıçapı
 const CAM_BANT: f32 = 0.18;  // liquid glass: kenar (bevel) bandı, kısa kenarın oranı
@@ -1048,8 +1078,9 @@ fn kart(c: &mut Canvas, t: &mut Text, k: &Kart, r: R, gun: bool, now: DateTime<L
     };
     if gercek {
         // cam kart: ekran çözünürlüğünde yuvarlak köşe, ince kenar, üst parlaklık
+        // tam boy: alt kenar hava grafiği kartıyla aynı hizada, sayfa noktaları kartın içinde altta
         let _ = (bg, kenar);
-        cam_kart(c, t, R { h: r.h - 12, ..r }, gun);
+        cam_kart(c, t, r, gun);
     } else {
     c.rect(r.x + 1, r.y, r.w - 2, r.h - 12, bg);
     c.rect(r.x, r.y + 1, r.w, r.h - 14, bg);
@@ -1373,7 +1404,7 @@ fn draw(c: &mut Canvas, t: &mut Text, d: &Data, z: Option<&Saziye>, now: DateTim
     c.px.fill(if gercek { FOTO } else { PANEL });
     let full = R { x: 0, y: 0, w: c.w, h: c.h };
     // yatay: üstte namaz | şaziye | hava, altta saat | tarih. Dikey: hepsi alt alta.
-    let (pr, sz, we, cl, dt) = if gercek && c.w >= c.h {
+    let (pr, sz, mut we, cl, dt) = if gercek && c.w >= c.h {
         // kartlar arası ve kenarlarda eşit ARA boşluk
         let f = full.inset(ARA);
         let th = (f.h - ARA) * 66 / 100;
@@ -1397,6 +1428,10 @@ fn draw(c: &mut Canvas, t: &mut Text, d: &Data, z: Option<&Saziye>, now: DateTim
         let (x, y) = rest.split_v(50);
         (a, s, b, x, y)
     };
+    // sıradaki toplantı (gerçekçi tema, yatay): hava sütununun en üstünde vakit çipi boyunda; hava kartı onun altına kayar
+    let toplanti = siradaki_toplanti(&d.toplanti, now).filter(|_| gercek && c.w >= c.h);
+    let tk = R { h: CAP + 2 * DOLGU, ..we };
+    if toplanti.is_some() { we = R { y: we.y + tk.h + ARA, h: we.h - tk.h - ARA, ..we }; }
     let mut secs = now.num_seconds_from_midnight();
     // deneme: PANO_DENE="kod,dakika" havayı ve saati sabitler (ör. "3,720" = kapalı, 12:00)
     let dene = std::env::var("PANO_DENE").ok().and_then(|v| { let (a, b) = v.split_once(',')?; Some((a.parse::<i64>().ok()?, b.parse::<u32>().ok()?)) });
@@ -1528,7 +1563,7 @@ fn draw(c: &mut Canvas, t: &mut Text, d: &Data, z: Option<&Saziye>, now: DateTim
     let art = if z.art.is_empty() { FACES[z.mood] } else { &z.art };
     if gercek {
         // cam kartta küçük yüz (kartın yarısı), altında yazı; kart orta kart ile aynı boyda
-        cam_kart(c, t, R { h: s.h - 12, ..s }, dl > esik);
+        cam_kart(c, t, s, dl > esik);
         let q = R { h: s.h - 12, ..s }.inset(DOLGU);
         let yuz = (q.w / 2).min(q.h - th - 2 * DOLGU);
         let blok = yuz + DOLGU + th;
@@ -1681,6 +1716,33 @@ fn draw(c: &mut Canvas, t: &mut Text, d: &Data, z: Option<&Saziye>, now: DateTim
         t.draw(c, &format!("{}  VAKİTLER YÜKLENİYOR", d.sehir), head.x, head.y, 1, ink(CYAN, 0x0a4a6e), ink(CYAN, 0x0a4a6e));
     }
 
+    // --- toplantı çipi: platform ikonu, ad sığmazsa ".." ile kesilir, " - 10 dk / 13:46" ---
+    if let Some((ad, kalan, bas, pl)) = toplanti {
+        let gun = dl > esik;
+        t.golge = None;
+        let son = format!(" - {kalan} dk / {}", hhmm(bas));
+        let (ix, iy, iw) = (tk.x + DOLGU, tk.y + DOLGU, CAP);
+        // yazılar YAZI oranında, bu çipte ayrıca TOPLANTI_YAZI oranında küçük basılır: sığma ölçüsü de öyle
+        let gw = |t: &mut Text, s: &str| (t.width(s, 1) as f32 * YAZI * TOPLANTI_YAZI) as i32;
+        let yer = tk.w - 2 * DOLGU - iw - 3 - gw(t, &son);
+        let mut ad = ad.to_string();
+        if gw(t, &ad) > yer {
+            while !ad.is_empty() && gw(t, &ad) + gw(t, "..") > yer { ad.pop(); }
+            ad = format!("{}..", ad.trim_end());
+        }
+        cam_kart(c, t, tk, gun);
+        let ik = R { x: ix, y: iy, w: iw, h: CAP };
+        match pl {
+            MEET => t.center(c, "\u{e04b}", ik, 1, 0x34c759, 0x00ac47),
+            ZOOM => t.center(c, "\u{e04b}", ik, 1, 0x4a9cff, 0x0b5cff),
+            TEAMS => { c.fill(ik, 0x5b5fc7); t.cam(c, ik, 0x5b5fc7, 2.0, false); t.center(c, "T", ik, 1, WHITE, WHITE); }
+            _ => t.center(c, "\u{f233}", ik, 1, ink(NANE.0, NANE_K.0), ink(NANE.1, NANE_K.1)),
+        }
+        t.olcek = TOPLANTI_YAZI;
+        t.draw(c, &format!("{ad}{son}"), ix + iw + 3, iy, 1, ink(WHITE, 0x14204a), ink(0xd8e0ff, 0x2a3f80));
+        t.olcek = 1.0;
+    }
+
     // --- hava alanı ---
     t.golge = golge;
     let q = if gercek { we.inset(DOLGU) } else { we.inset(4) };
@@ -1690,7 +1752,7 @@ fn draw(c: &mut Canvas, t: &mut Text, d: &Data, z: Option<&Saziye>, now: DateTim
         // maket: üst kart her vakit koyu lacivert cam, yazıları açık
         if gercek {
             let k = R { h: 2 * DOLGU + s + 30, ..we };
-            c.fill(k, 0x50_18264e);
+            c.fill(k, 0x60_33478a); // gri görünmesin: biraz açık ve mavi
             t.cam(c, k, 0x70_c8d4ff, KOSE, true);
         }
         let (ir, gun) = (R { x: q.x, y: q.y, w: s, h: s }, if hiz.is_some() || dene.is_some() { dl > 0.5 } else { w.day });
@@ -1827,8 +1889,9 @@ fn draw(c: &mut Canvas, t: &mut Text, d: &Data, z: Option<&Saziye>, now: DateTim
         let (s1, s2) = q.split_v(50);
         let date = format!("{} {} {}", now.day(), MONTHS[now.month0() as usize], now.year());
         let ty = s1.y + (s1.h - CAP) / 2;
-        t.golge = gun.then_some(0x30_0a1430);
-        t.center(c, &date, R { y: ty, h: CAP, ..q }, 1, ink(0xf4f0ff, WHITE), ink(0xd8d0f8, 0xe8eeff));
+        // gündüz açık camda beyaz okunmuyordu: diğer kartlar gibi lacivert
+        t.golge = None;
+        t.center(c, &date, R { y: ty, h: CAP, ..q }, 1, ink(0xf4f0ff, 0x14204a), ink(0xd8d0f8, 0x2a3f80));
         // gün hapı
         let pw = (t.width(DAYS[wd], 1) + 6 * DOLGU).min(q.w);
         let ph = (CAP + 6).min(s2.h);
@@ -4111,6 +4174,20 @@ fn main() {
 mod tests {
     use super::*;
 
+    #[test]
+    fn toplanti() {
+        use chrono::TimeZone;
+        let l = parse_toplanti(&serde_json::json!([{"title": "Daily", "start": "10:00", "link": "https://meet.google.com/x?authuser=a"},
+            {"title": "Sprint", "start": "14:00", "link": null}, {"start": "bozuk"}, {"title": "T", "start": "16:00", "link": "https://teams.microsoft.com/l/x"}]));
+        assert_eq!(l.iter().map(|e| e.2).collect::<Vec<_>>(), [MEET, 0, TEAMS]);
+        let l = &l[..2];
+        let an = |g, h, m| Local.with_ymd_and_hms(2026, 12, g, h, m, 0).unwrap();
+        assert_eq!(siradaki_toplanti(&l, an(15, 9, 50)), Some(("Daily", 10, 600, MEET))); // salı
+        assert_eq!(siradaki_toplanti(&l, an(15, 10, 0)), Some(("Sprint", 240, 840, 0)));
+        assert_eq!(siradaki_toplanti(&l, an(15, 8, 50)), None); // mesai dışı
+        assert_eq!(siradaki_toplanti(&l, an(15, 15, 0)), None); // toplantı kalmadı
+        assert_eq!(siradaki_toplanti(&l, an(13, 9, 50)), None); // pazar
+    }
     #[test]
     fn bugu_netle_geri_alir() {
         // b en çok 191: kanal hatası 1/(1-b) ile büyür, birkaç seviyeyi geçmemeli

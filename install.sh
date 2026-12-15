@@ -3,11 +3,12 @@
 set -e
 cd "$(dirname "$0")"
 cargo build --release
-# gerçekçi tema fontu: sistemdeki değişken SF Rounded'ın kalın kopyası (Apple fontu, repoya girmez). Olmazsa Nunito kullanılır.
-SF="$HOME/.config/dashboard/sf_rounded_bold.ttf"
-if [ ! -f "$SF" ] && [ -x arsiv/venv/bin/python ]; then
+# gerçekçi tema fontu: sistemdeki değişken SF Rounded'ın 500 ağırlıklı kopyası (Apple fontu, repoya girmez). Olmazsa Nunito kullanılır.
+SF="$HOME/.config/dashboard/sf_rounded.ttf"
+if [ ! -f "$SF" ]; then
+  [ -x arsiv/venv/bin/python ] || { python3 -m venv arsiv/venv && arsiv/venv/bin/pip -q install fonttools; } || true
   mkdir -p "$(dirname "$SF")"
-  arsiv/venv/bin/python -m fontTools.varLib.instancer -q /System/Library/Fonts/SFNSRounded.ttf wght=700 GRAD=400 -o "$SF" || true
+  arsiv/venv/bin/python -m fontTools.varLib.instancer -q /System/Library/Fonts/SFNSRounded.ttf wght=500 GRAD=400 -o "$SF" || true
 fi
 APP="$HOME/Applications/Dashboard.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
