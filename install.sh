@@ -4,8 +4,8 @@ set -e
 cd "$(dirname "$0")"
 cargo build --release
 # gerçekçi tema fontu: sistemdeki değişken SF Rounded'ın 500 ağırlıklı kopyası (Apple fontu, repoya girmez). Olmazsa Nunito kullanılır.
-# 800 ağırlıklı kopya yalnız sıcaklık ve kartlardaki büyük sayı için; yoksa onlar da 500 ile basılır.
-for W in 500 800; do
+# 600 ağırlıklı kopya yalnız hava kartındaki sıcaklık için; yoksa o da 500 ile basılır.
+for W in 500 600; do
   SF="$HOME/.config/dashboard/sf_rounded.ttf"
   [ "$W" = 500 ] || SF="$HOME/.config/dashboard/sf_rounded_$W.ttf"
   [ -f "$SF" ] && continue

@@ -126,18 +126,27 @@ fn parse_weather(v: &Value) -> Option<Weather> {
 }
 
 fn spawn_fetcher(data: Arc<Mutex<Data>>, (_, lat, lon): (&str, f32, f32)) {
-    let takvim = data.clone();
+    let (takvim, piyasa) = (data.clone(), data.clone());
+    // piyasa ayrı döngüde: Truncgil arada 200 ile boş/bozuk gövde dönüyor; 3 kez 2 sn arayla dener, olmazsa 60 sn sonra
+    // yeniden (eskiden vakit/hava tamamken 30 dk bekliyor, piyasa kartı o süre hiç görünmüyordu)
+    thread::spawn(move || loop {
+        let m = (0..3).find_map(|i| {
+            if i > 0 { thread::sleep(Duration::from_secs(2)); }
+            get(PIYASA_URL).as_ref().and_then(parse_piyasa)
+        });
+        let ok = m.is_some();
+        if ok { piyasa.lock().unwrap().piyasa = m; }
+        thread::sleep(Duration::from_secs(if ok { 1800 } else { 60 }));
+    });
     thread::spawn(move || loop {
         let tarih = Local::now().format("%d-%m-%Y");
         let p = get(&format!("https://api.aladhan.com/v1/timings/{tarih}?latitude={lat}&longitude={lon}&method=13")).as_ref().and_then(parse_prayers);
         let w = get(&format!("https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}&current=temperature_2m,weather_code,wind_speed_10m,is_day&hourly=temperature_2m&forecast_days=1&timezone=auto")).as_ref().and_then(parse_weather);
-        let m = get(PIYASA_URL).as_ref().and_then(parse_piyasa);
         let ok = p.is_some() && w.is_some();
         {
             let mut d = data.lock().unwrap();
             if p.is_some() { d.prayers = p; }
             if w.is_some() { d.weather = w; }
-            if m.is_some() { d.piyasa = m; }
         }
         // ponytail: gece yarısından sonra en geç 30 dk dünün vakitleri görünür
         thread::sleep(Duration::from_secs(if ok { 1800 } else { 60 }));
@@ -372,7 +381,8 @@ struct Text {
     ortu: Option<(R, usize, usize)>, // menü kutusu: kayıtlardaki ilk n yazı ve m cam onun altında kalır (kutunun içine basılmaz)
     hiza: u8,
     parilti: bool,
-    kalin: bool, // kayıtta: SF Rounded 800 (sıcaklık ve kartlardaki büyük sayı), yoksa normal font
+    kalin: bool, // kayıtta: SF Rounded 600 (sıcaklık), yoksa normal font
+    hale: u8, // kayıtta: parıltılı yazının hâle gücü (0..255, varsayılan HALE)
     solma: bool, // kayıtta: yazı kırpmanın (c.clip) sağ kenarına doğru solarak biter
     olcek: f32, // kayıtta ek küçültme (gerçekçi tema, dar kutular): yazı kutusunda ortalı küçülür
 }
@@ -383,10 +393,10 @@ struct Cam { r: R, clip: Option<R>, kenar: u32, yaricap: f32, parlak: bool, golg
 
 /// Kayıtlı yazı: canvas koordinatında piksel kutusu (x, y büyük harf üstü, w genişlik) ve çizim ayarları.
 #[derive(Clone, PartialEq)]
-struct Yazi { s: String, x: i32, y: i32, w: i32, k: i32, top: u32, bot: u32, golge: Option<u32>, clip: Option<R>, hiza: u8, parilti: bool, kalin: bool, olcek: f32, solma: bool }
+struct Yazi { s: String, x: i32, y: i32, w: i32, k: i32, top: u32, bot: u32, golge: Option<u32>, clip: Option<R>, hiza: u8, parilti: bool, kalin: bool, hale: u8, olcek: f32, solma: bool }
 
 impl Text {
-    fn yeni(font: fontdue::Font) -> Text { Text { font, cache: HashMap::new(), golge: None, kayit: None, camlar: vec![], ortu: None, hiza: 0, parilti: false, kalin: false, olcek: 1.0, solma: false } }
+    fn yeni(font: fontdue::Font) -> Text { Text { font, cache: HashMap::new(), golge: None, kayit: None, camlar: vec![], ortu: None, hiza: 0, parilti: false, kalin: false, hale: HALE, olcek: 1.0, solma: false } }
     /// Cam panelin kenarı: kayıtta ekran çözünürlüğünde yuvarlak köşe + ince kenar (+ üst parlaklık), yoksa piksel çerçeve.
     fn cam(&mut self, c: &mut Canvas, r: R, kenar: u32, yaricap: f32, parlak: bool) {
         if self.kayit.is_some() { self.camlar.push(Cam { r, clip: c.clip, kenar, yaricap, parlak, golge_yalniz: false }) } else { c.frame(r, kenar) }
@@ -416,7 +426,7 @@ impl Text {
         if self.kayit.is_some() {
             let w = self.width(s, k);
             let golge = golge.or((k >= 2).then_some(0x50_000000));
-            let y_ = Yazi { s: s.to_string(), x, y, w, k, top, bot, golge, clip: c.clip, hiza: self.hiza, parilti: self.parilti, kalin: self.kalin, olcek: self.olcek, solma: self.solma };
+            let y_ = Yazi { s: s.to_string(), x, y, w, k, top, bot, golge, clip: c.clip, hiza: self.hiza, parilti: self.parilti, kalin: self.kalin, hale: self.hale, olcek: self.olcek, solma: self.solma };
             self.kayit.as_mut().unwrap().push(y_);
             return x + w;
         }
@@ -476,14 +486,27 @@ const IKON_KONUM: &str = "\u{e111}"; // map-pin
 const IKON_TAKVIM: &str = "\u{e063}"; // calendar
 const L_VIDEO: &str = "\u{e1a5}"; // video
 const L_KISILER: &str = "\u{e1a4}"; // users
+// dönen kartların alt satırları ve okları
+const L_ACIK: &str = "\u{e4b0}"; // circle-dashed
+const L_COMMIT: &str = "\u{e0e3}"; // git-commit-horizontal
+const L_KLASOR: &str = "\u{e0d7}"; // folder
+const L_NABIZ: &str = "\u{e038}"; // activity
+const L_UYARI: &str = "\u{e193}"; // triangle-alert
+const L_ALTIN: &str = "\u{e097}"; // coins
+const L_DOLAR: &str = "\u{e0b1}"; // dollar-sign
+const L_EURO: &str = "\u{e0b8}"; // euro
+const L_GULEN: &str = "\u{e164}"; // smile
+const L_YUKARI: &str = "\u{e191}"; // trending-up
+const L_ASAGI: &str = "\u{e190}"; // trending-down
 #[cfg(test)]
-const L_HEPSI: [&str; 20] = [L_GUNES, L_AY, L_BULUT_GUNES, L_BULUT_AY, L_BULUT, L_SIS, L_CISENTI, L_YAGMUR, L_KAR, L_FIRTINA,
-    L_RUZGAR, L_PARA, L_KALP, L_KOD, L_BOCEK, L_TIK, IKON_KONUM, IKON_TAKVIM, L_VIDEO, L_KISILER];
+const L_HEPSI: [&str; 31] = [L_GUNES, L_AY, L_BULUT_GUNES, L_BULUT_AY, L_BULUT, L_SIS, L_CISENTI, L_YAGMUR, L_KAR, L_FIRTINA,
+    L_RUZGAR, L_PARA, L_KALP, L_KOD, L_BOCEK, L_TIK, IKON_KONUM, IKON_TAKVIM, L_VIDEO, L_KISILER,
+    L_ACIK, L_COMMIT, L_KLASOR, L_NABIZ, L_UYARI, L_ALTIN, L_DOLAR, L_EURO, L_GULEN, L_YUKARI, L_ASAGI];
 fn ikon_mu(ch: char) -> bool { ('\u{e000}'..='\u{f8ff}').contains(&ch) }
 
 struct Yazici {
     font: fontdue::Font,
-    kalin: Option<fontdue::Font>, // SF Rounded 800 (install.sh üretir); yoksa kalın yazılar da `font`la
+    kalin: Option<fontdue::Font>, // SF Rounded 600 (install.sh üretir); yoksa kalın yazılar da `font`la
     agir: bool, // şu an basılan yazı kalın mı: glyph/hale önbelleği bunu anahtara katar
     ikon: fontdue::Font,
     oran: f32, // yumuşak fontta büyük harf yüksekliği / px
@@ -499,7 +522,7 @@ impl Yazici {
         let font = oku("sf_rounded.ttf").unwrap_or_else(|| fontdue::Font::from_bytes(NUNITO, Default::default()).expect("Nunito-Bold.ttf"));
         let oran = font.metrics('H', 100.0).height as f32 / 100.0;
         let ikon = fontdue::Font::from_bytes(IKON_FONT, Default::default()).expect("lucide-subset.ttf");
-        Yazici { font, kalin: oku("sf_rounded_800.ttf"), agir: false, ikon, oran, pcap: piksel.metrics('H', PX).height as f32, cache: HashMap::new(), hale: HashMap::new() }
+        Yazici { font, kalin: oku("sf_rounded_600.ttf"), agir: false, ikon, oran, pcap: piksel.metrics('H', PX).height as f32, cache: HashMap::new(), hale: HashMap::new() }
     }
 
     fn glyph(&mut self, ch: char, px: u32) -> &(fontdue::Metrics, Vec<u8>, Vec<u8>, usize) {
@@ -607,7 +630,7 @@ fn camlar(f: &mut Foto, c: &Canvas, l: &[Cam], dot: i32, r: [i32; 4], kay: (i32,
         let golge = |x: i32, y: i32| {
             let (d, ..) = cam_sdf(ge, x as f32 + 0.5, y as f32 + 0.5);
             let a = (1.0 - (d + sg as f32 * 0.3) / (sg as f32 * 1.3)).clamp(0.0, 1.0).powi(2);
-            256 - (a * 70.0) as u32
+            256 - (a * 45.0) as u32
         };
         if golgeli {
             let g = [r[0].max(0).max(x0 - sg), r[1].max(0).max(y0), r[2].min(ow).min(x1 + sg), r[3].min(oh).min(y1 + sg + dot)];
@@ -723,7 +746,7 @@ fn yazilar(o: &mut [u32], ow: i32, oh: i32, y: &mut Yazici, l: &[Yazi], dot: i32
             if m.width == 0 { continue; }
             if let Some((hb, hp)) = y.hale.get(&(ch, px, y.agir)).filter(|_| t.parilti) {
                 // neon: rengin geniş yumuşak hâlesi, yazıyla aynı dikey gradyan
-                bas(o, ow, k, hb, m.width + 2 * hp, gx - *hp as i32, gy - *hp as i32, &renk, 110, sol);
+                bas(o, ow, k, hb, m.width + 2 * hp, gx - *hp as i32, gy - *hp as i32, &renk, t.hale as u32, sol);
             }
             if let Some((gc, ga)) = golge {
                 bas(o, ow, k, bl, m.width + 2 * rr, gx - *rr as i32 + ofs, gy - *rr as i32 + ofs, &|_| gc, ga, sol);
@@ -745,7 +768,7 @@ fn hava_ikon(code: i64, gun: bool, acik: bool) -> (&'static str, u32, u32) {
         0 | 1 if !gun => (L_AY, (0xfff0b0, 0xf5c84a)),
         0 => (L_GUNES, (0xffd54a, gunes)),
         // parçalı: üstte güneş/ay rengi, altta bulut
-        1 | 2 => if gun { (L_BULUT_GUNES, (gunes, if acik { lac } else { 0xe8eef8 })) } else { (L_BULUT_AY, (0xfff0b0, if acik { lac } else { 0xb8c4dc })) },
+        1 | 2 => if gun { (L_BULUT_GUNES, (gunes, if acik { 0x7cc0f5 } else { 0xe8eef8 })) } else { (L_BULUT_AY, (0xfff0b0, if acik { lac } else { 0xb8c4dc })) },
         45 | 48 => (L_SIS, bulut),
         51 | 53 | 61 | 80 => (L_CISENTI, yagmur),
         51..=67 | 80..=82 => (L_YAGMUR, yagmur),
@@ -839,38 +862,38 @@ fn aura(d: &Value) -> Option<(i64, &'static str)> {
 
 /// Kart içeriği: ikon (piksel tema 12x12, gerçekçi tema Lucide), başlık, büyük değer, alt satırlar (metin, ok).
 /// ok: 0 yok; 1/-1 yukarı yeşil / aşağı kırmızı (piyasa); 2/-2 yukarı kırmızı / aşağı yeşil (hata); 9 kırmızı yazı (kritik).
-struct Kart { ikon: &'static [&'static str; 12], mikon: &'static str, baslik: &'static str, buyuk: String, alt: Vec<(String, i8)>, cubuk: Vec<(f32, u32)> }
+struct Kart { ikon: &'static [&'static str; 12], mikon: &'static str, baslik: &'static str, buyuk: String, alt: Vec<(&'static str, String, i8)>, cubuk: Vec<(f32, u32)> }
 
 fn kart_listesi(d: &Data, z: &Saziye) -> Vec<Kart> {
     let mut l = vec![];
     if let Some(p) = &d.piyasa {
         let yon = |c: f64| if c > 0.05 { 1 } else if c < -0.05 { -1 } else { 0 };
         l.push(Kart { ikon: &IKON_PARA, mikon: L_PARA, baslik: "PİYASA", buyuk: String::new(), cubuk: vec![], alt: vec![
-            (format!("Altın {}", tr_sayi(p[0].0, 0)), yon(p[0].1)),
-            (format!("$ {}", tr_sayi(p[1].0, 2)), yon(p[1].1)),
-            (format!("€ {}", tr_sayi(p[2].0, 2)), yon(p[2].1)),
+            (L_ALTIN, tr_sayi(p[0].0, 0), yon(p[0].1)),
+            (L_DOLAR, tr_sayi(p[1].0, 2), yon(p[1].1)),
+            (L_EURO, tr_sayi(p[2].0, 2), yon(p[2].1)),
         ] });
     }
     if let Some((a, ad)) = aura(&z.duygu) {
         let s = &z.duygu["sinyaller"];
         let cubuk = [("merak", CYAN), ("odul", YELLOW), ("denge", 0x2ee87a), ("empati", PINK), ("uzuntu", 0x3a8bff), ("hayal_kirikligi", 0xff3b5c)]
             .iter().map(|(k, col)| (s[*k].as_f64().unwrap_or(0.0) as f32 / 100.0, *col)).collect();
-        l.push(Kart { ikon: &IKON_KALP, mikon: L_KALP, baslik: "AURA", buyuk: a.to_string(), cubuk, alt: vec![(ad.into(), 0)] });
+        l.push(Kart { ikon: &IKON_KALP, mikon: L_KALP, baslik: "AURA", buyuk: a.to_string(), cubuk, alt: vec![(L_GULEN, ad.into(), 0)] });
     }
     let b = &z.bilgi;
     if let Some(n) = b["commit"]["adet"].as_i64() {
         l.push(Kart { ikon: &IKON_KOD, mikon: L_KOD, baslik: "DÜN", buyuk: n.to_string(), cubuk: vec![],
-            alt: vec![("commit".into(), 0), (format!("{} projede", b["commit"]["proje"].as_i64().unwrap_or(0)), 0)] });
+            alt: vec![(L_COMMIT, "commit".into(), 0), (L_KLASOR, format!("{} projede", b["commit"]["proje"].as_i64().unwrap_or(0)), 0)] });
     }
     if let (Some(n), Some(o)) = (b["loki"]["son"].as_i64(), b["loki"]["ort"].as_i64()) {
         let yon = if n as f64 > o as f64 * 1.1 { 2 } else if (n as f64) < o as f64 * 0.9 { -2 } else { 0 };
-        let mut alt = vec![("hata".into(), 0), (format!("ort {o}"), yon)];
-        if let Some(k) = b["loki"]["critical"].as_i64().filter(|&k| k > 0) { alt.push((format!("{k} kritik"), 9)); }
+        let mut alt = vec![(L_BOCEK, "hata".into(), 0), (L_NABIZ, format!("ort {o}"), yon)];
+        if let Some(k) = b["loki"]["critical"].as_i64().filter(|&k| k > 0) { alt.push((L_UYARI, format!("{k} kritik"), 9)); }
         l.push(Kart { ikon: &IKON_BOCEK, mikon: L_BOCEK, baslik: "LOKİ", buyuk: n.to_string(), cubuk: vec![], alt });
     }
     if let Some(n) = b["clickup"]["biten"].as_i64() {
         l.push(Kart { ikon: &IKON_TIK, mikon: L_TIK, baslik: "BU HAFTA", buyuk: n.to_string(), cubuk: vec![],
-            alt: vec![("iş bitti".into(), 0), (format!("{} açık", b["clickup"]["acik"].as_i64().unwrap_or(0)), 0)] });
+            alt: vec![(L_TIK, "iş bitti".into(), 0), (L_ACIK, format!("{} açık", b["clickup"]["acik"].as_i64().unwrap_or(0)), 0)] });
     }
     l
 }
@@ -910,12 +933,21 @@ fn kartlar(c: &mut Canvas, t: &mut Text, d: &Data, z: &Saziye, s: R, now: DateTi
         kart(c, t, &l[j], R { x: s.x + dx, ..s }, gun, now, gercek);
     }
     c.clip = None;
-    // sayfa noktaları
+    // sayfa noktaları: piksel temada kare; gerçekçi temada yuvarlak (yazı fontunun "•" glifi), aktif kartın vurgu
+    // renginde (nane), pasifler aynı tonun kart zeminine karışmış soluk hali
     let y = s.y + s.h - 7;
     let x0 = s.x + (s.w - (l.len() as i32 * 6 - 2)) / 2;
+    let aktif = if kay > 0.5 { (i + 1) % l.len() } else { i };
     for j in 0..l.len() {
-        let col = if j == (if kay > 0.5 { (i + 1) % l.len() } else { i }) { if gun { 0xc0503a } else { PINK } }
-            else if gercek { if gun { 0xa0_14204a } else { 0x80_9fb4ff } } else if gun { 0xe8c8b0 } else { 0x4a3a7a };
+        if gercek {
+            let nane = if gun { NANE_K.0 } else { NANE.0 };
+            let col = if j == aktif { nane } else { if gun { mix(nane, 0xe8eef6, 0.35) } else { mix(nane, 0x1a2040, 0.6) } };
+            t.olcek = NOKTA;
+            t.center(c, "•", R { x: x0 + j as i32 * 6 - 1, y: y - 9, w: 6, h: CAP }, 1, col, col);
+            t.olcek = 1.0;
+            continue;
+        }
+        let col = if j == aktif { if gun { 0xc0503a } else { PINK } } else if gun { 0xe8c8b0 } else { 0x4a3a7a };
         c.rect(x0 + j as i32 * 6, y, 4, 4, col);
     }
     true
@@ -935,6 +967,10 @@ const NANE: (u32, u32) = (0x8ff5dc, 0x4cd6c0);   // gece/koyu cam: üst, alt
 const NANE_K: (u32, u32) = (0x0f9e8a, 0x0b7a6c); // gündüz/açık cam
 const PEMBE: u32 = 0xff5f9e;
 const DOLGU: i32 = 3;
+const KART_IKON: f32 = 1.15; // dönen kartta Lucide ikonun em boyu, ikon kutusuna (12·ik) göre
+const OK_IKON: f32 = 0.7; // dönen kart satırındaki yukarı/aşağı ok ikonunun boyu
+const HALE: u8 = 110; // parıltılı yazının hâle gücü
+const NOKTA: f32 = 1.6; // gerçekçi temada sayfa noktası ("•") boyu, yazı boyuna göre
 const RUZGAR_OLCEK: f32 = 0.85; // hava kartında rüzgâr satırı durumdan küçük (en düşük/yüksek yanına sığsın)
 const KOSE: f32 = 4.5;
 const YAZI: f32 = 0.74; // gerçekçi temada yazılar kutularına göre biraz küçük (saat gibi dev yazılar hariç), dikeyde ortalı
@@ -943,80 +979,55 @@ const BUZ_R: i32 = 2; // ve küçük ölçekte kutu yarıçapı
 const CAM_BANT: f32 = 0.18;  // liquid glass: kenar (bevel) bandı, kısa kenarın oranı
 const CAM_DERIN: f32 = 0.09; // kenarda kırılma kayması, kısa kenarın oranı
 
-/// Gerçekçi tema kartı, hava kartının düzeninde: sol üstte Lucide ikon, sağ üstte kalın büyük sayı, ortada (aura)
-/// çubuklar, altta sola yaslı başlık (durum metni gibi nane, kalın) ve altında gri satırlar; oklar sağ kenarda.
-fn kart_cam(c: &mut Canvas, t: &mut Text, k: &Kart, r: R, gun: bool, now: DateTime<Local>) {
-    cam_kart(c, t, r, gun);
-    let q = r.inset(DOLGU + 1);
-    let (yazi, soluk) = if gun { (0x14204a, 0x5a6585) } else { (WHITE, 0xb0bce0) };
-    // üst satır: ikon (kart başına bir kez yumuşak hop) ve sayı aynı yükseklikte
-    let ust_h = 30;
-    let hop = (((now.timestamp_millis() % KART_MS) as f32 / 400.0).min(std::f32::consts::PI)).sin();
-    let ikon_k = R { x: q.x, y: q.y - (hop * 3.0) as i32, w: ust_h, h: ust_h };
-    let col = if gun { NANE_K.0 } else { NANE.0 };
-    // ikon: em boyu ust_h (k=2 kutusu, olcek ile)
-    (t.olcek, t.parilti) = (ust_h as f32 / (2 * CAP) as f32, !gun);
-    t.center(c, k.mikon, ikon_k, 2, col, mix(col, 0x000000, 0.25));
-    t.olcek = 1.0;
-    if !k.buyuk.is_empty() {
-        let alan = q.w - ust_h - ARA;
-        let kb = (alan / t.width(&k.buyuk, 1).max(1)).clamp(1, 3);
-        let w = t.width(&k.buyuk, kb);
-        let (a, b) = if gun { (yazi, yazi) } else { NANE };
-        t.kalin = true;
-        t.hizali(2, c, &k.buyuk, q.x + q.w - w, q.y + (ust_h - CAP * kb) / 2, kb, a, b);
-        t.kalin = false;
-    }
-    t.parilti = false;
-    if !k.cubuk.is_empty() {
-        // aura: 6 duygu sinyali mini çubuklar, üst satırın altında ortada
-        let (bw, bh) = (5, 18);
-        let (x0, y) = (q.x + (q.w - (k.cubuk.len() as i32 * (bw + 2) - 2)) / 2, q.y + ust_h + 10);
-        for (j, (v, col)) in k.cubuk.iter().enumerate() {
-            let h = 2 + (v * (bh - 2) as f32) as i32;
-            let x = x0 + j as i32 * (bw + 2);
-            c.rect(x, y, bw, bh, if gun { 0x80_ffffff } else { 0x80_2a1d5a });
-            c.rect(x, y + bh - h, bw, h, if gun { mix(*col, 0x14204a, 0.25) } else { *col });
-        }
-    }
-    // alt blok sayfa noktalarının üstünde biter
-    let mut y = r.y + r.h - 12 - 14 * (k.alt.len() as i32 + 1);
-    let (n0, n1) = if gun { (NANE_K.1, NANE_K.1) } else { NANE };
-    t.draw(c, &baslik_harf(k.baslik), q.x, y, 1, n0, n1);
-    let (kirmizi, yesil) = if gun { (0xc0283c, 0x1f8a3a) } else { (0xff3b5c, 0x2ee87a) };
-    for (metin, yon) in &k.alt {
-        y += 14;
-        let renk = if *yon == 9 { kirmizi } else { soluk };
-        t.draw(c, metin, q.x, y, 1, renk, renk);
-        if matches!(yon, 1 | -1 | 2 | -2) {
-            // ok: yukarı/aşağı üçgen sağ kenarda; yeşil iyi, kırmızı kötü
-            let col = if matches!(yon, 1 | -2) { yesil } else { kirmizi };
-            let (ax, ay) = (q.x + q.w - 5, y + 3);
-            for row in 0..3 { c.rect(ax + 2 - row, if *yon > 0 { ay + row } else { ay + 2 - row }, 1 + 2 * row, 1, col); }
-        }
-    }
-}
-
 fn kart(c: &mut Canvas, t: &mut Text, k: &Kart, r: R, gun: bool, now: DateTime<Local>, gercek: bool) {
-    if gercek { return kart_cam(c, t, k, r, gun, now); }
-    // zemin: köşeleri kırpık kart, gündüz krem, gece mor
-    let (bg, kenar) = if gun { (0xfff6e8, 0xf4c49c) } else { (0x1d1248, 0x5a3a9a) };
+    // zemin: köşeleri kırpık kart, gündüz krem, gece mor (gerçekçi temada gece lacivert cam)
+    let (bg, kenar) = match (gercek, gun) {
+        (false, true) => (0xfff6e8, 0xf4c49c),
+        (false, false) => (0x1d1248, 0x5a3a9a),
+        (true, true) => (0x40_fff6e8, 0x40_ffffff),
+        (true, false) => (0x40_1a2841, 0x60_a8b8f0),
+    };
+    if gercek {
+        // cam kart: ekran çözünürlüğünde yuvarlak köşe, ince kenar, üst parlaklık
+        // tam boy: alt kenar hava grafiği kartıyla aynı hizada, sayfa noktaları kartın içinde altta
+        let _ = (bg, kenar);
+        cam_kart(c, t, r, gun);
+    } else {
     c.rect(r.x + 1, r.y, r.w - 2, r.h - 12, bg);
     c.rect(r.x, r.y + 1, r.w, r.h - 14, bg);
     c.rect(r.x + 1, r.y, r.w - 2, 1, kenar);
     c.rect(r.x + 1, r.y + r.h - 13, r.w - 2, 1, kenar);
     c.rect(r.x, r.y + 1, 1, r.h - 14, kenar);
     c.rect(r.x + r.w - 1, r.y + 1, 1, r.h - 14, kenar);
-    let (yazi, soluk, ust, alt) = if gun { (0x14204a, 0x9a7a6a, 0xc0503a, 0x8a2a1e) } else { (WHITE, 0x9fb4ff, CYAN, PINK) };
+    }
+    let (yazi, soluk, ust, alt) = match (gercek, gun) {
+        (true, true) => (0x14204a, 0x5a6585, NANE_K.0, NANE_K.1),
+        (true, false) => (WHITE, 0xb0bce0, NANE.0, NANE.1),
+        (false, true) => (0x14204a, 0x9a7a6a, 0xc0503a, 0x8a2a1e),
+        (false, false) => (WHITE, 0x9fb4ff, CYAN, PINK),
+    };
     let ik = ((r.w - 8) / 12).min(3);
-    // içerik bloğu kartta dikey ortalı
+    // sabit satır ızgarası: her kartta ikon, başlık, sayı ve alt satırlar aynı y'de (kartlar kayarken hizalı dursun).
+    // Izgara çoğunluk kartına (ikon, başlık, 3 katlı sayı, 2 alt satır) göre kartta dikey ortalı; sayı yuvası hep
+    // CAP·3, küçük sayı yuvada ortalanır, sayısız kartta (piyasa) satırlar yuvanın başından başlar
     let kb = if k.buyuk.is_empty() { 0 } else { ((r.w - 6) / t.width(&k.buyuk, 1).max(1)).clamp(1, 3) };
-    let blok = 12 * ik + 6 + 16 + if kb > 0 { CAP * kb + 6 } else { 0 } + if k.cubuk.is_empty() { 0 } else { 24 } + 14 * k.alt.len() as i32;
+    let blok = 12 * ik + 6 + 16 + CAP * 3 + 6 + 14 * 2;
     let iy = r.y + ((r.h - 13 - blok) / 2).max(6);
     let ix = r.x + (r.w - 12 * ik) / 2;
     // ikon zıplar: kart başına bir kez yumuşak bir hop
     let hop = (((now.timestamp_millis() % KART_MS) as f32 / 400.0).min(std::f32::consts::PI)).sin();
-    ikon(c, k.ikon, ix, iy - (hop * 3.0) as i32, ik, !gun);
+    // gerçekçi temada ekran çözünürlüğünde Lucide ikon, piksel temada canvas'a piksel ikon
+    let iky = iy - (hop * 3.0) as i32;
+    if gercek {
+        // Lucide ikon, kartın vurgu renginde (gündüz biraz koyu); em boyu CAP·ik·olcek, kutudan biraz büyük (çizgi
+        // ikonun boşluk payı var, görünen boy eski dolgulu ikonla aynı kalsın)
+        let kutu = R { x: ix, y: iky, w: 12 * ik, h: 12 * ik };
+        let col = if gun { NANE_K.0 } else { NANE.0 };
+        t.olcek = KART_IKON;
+        t.parilti = !gun;
+        t.center(c, k.mikon, kutu, ik, col, mix(col, 0x000000, 0.25));
+        (t.olcek, t.parilti) = (1.0, false);
+    } else { ikon(c, k.ikon, ix, iky, ik, !gun); }
     if !gun {
         // gece: ikonun çevresinde göz kırpan yıldızlar
         let sn = now.timestamp() as i32;
@@ -1032,8 +1043,12 @@ fn kart(c: &mut Canvas, t: &mut Text, k: &Kart, r: R, gun: bool, now: DateTime<L
     t.center(c, k.baslik, R { y, h: 12, ..r }, 1, soluk, soluk);
     y += 16;
     if kb > 0 {
-        t.center(c, &k.buyuk, R { y, h: CAP * kb, ..r }, kb, ust, alt);
-        y += CAP * kb + 6;
+        // gündüz yazının varsayılan koyu gölgesi yerine çok hafif gölge (%15)
+        let g = t.golge;
+        if gercek && gun { t.golge = Some(0xd9_000000); }
+        t.center(c, &k.buyuk, R { y, h: CAP * 3, ..r }, kb, ust, alt);
+        t.golge = g;
+        y += CAP * 3 + 6;
     }
     if !k.cubuk.is_empty() {
         // aura: 6 duygu sinyali mini çubuklar
@@ -1047,19 +1062,29 @@ fn kart(c: &mut Canvas, t: &mut Text, k: &Kart, r: R, gun: bool, now: DateTime<L
         }
         y += bh + 6;
     }
-    for (metin, yon) in &k.alt {
+    for (ikon_, metin, yon) in &k.alt {
         let (kirmizi, yesil) = if gun { (0xc0283c, 0x1f8a3a) } else { (0xff3b5c, 0x2ee87a) };
         let ok = matches!(yon, 1 | -1 | 2 | -2);
         let renk = if *yon == 9 { kirmizi } else { yazi };
-        let w = t.width(metin, 1) + if ok { 7 } else { 0 };
-        let end = t.hizali(if ok { 2 } else { 1 }, c, metin, r.x + (r.w - w) / 2, y, 1, renk, renk);
-        if ok {
-            // ok: yukarı/aşağı üçgen; yeşil iyi, kırmızı kötü
-            let up = *yon > 0;
-            let col = if matches!(yon, 1 | -2) { yesil } else { kirmizi };
+        // gerçekçi: satır başında metinle aynı renkte Lucide ikon; piksel temada ikon yok, piyasa etiketi yazıda
+        let metin = if gercek { format!("{ikon_} {metin}") } else {
+            match *ikon_ { L_ALTIN => format!("Altın {metin}"), L_DOLAR => format!("$ {metin}"), L_EURO => format!("€ {metin}"), _ => metin.clone() }
+        };
+        // ok: yeşil iyi, kırmızı kötü; gerçekçi temada Lucide trending-up/down, piksel temada üçgen
+        let col = if matches!(yon, 1 | -2) { yesil } else { kirmizi };
+        let ok_ikon = if *yon > 0 { L_YUKARI } else { L_ASAGI };
+        // dar kartta satır taşmasın: ok ikonu yazıdan küçük (OK_IKON)
+        let ok_w = if !ok { 0 } else if gercek { 2 + (t.width(ok_ikon, 1) as f32 * OK_IKON) as i32 } else { 7 };
+        let w = t.width(&metin, 1) + ok_w;
+        let end = t.hizali(if ok { 2 } else { 1 }, c, &metin, r.x + (r.w - w) / 2, y, 1, renk, renk);
+        if ok && gercek {
+            t.olcek = OK_IKON;
+            t.draw(c, ok_ikon, end + 2, y, 1, col, col);
+            t.olcek = 1.0;
+        } else if ok {
             let (ax, ay) = (end + 2, y + 3);
             for row in 0..3 {
-                let yy = if up { ay + row } else { ay + 2 - row };
+                let yy = if *yon > 0 { ay + row } else { ay + 2 - row };
                 c.rect(ax + 2 - row, yy, 1 + 2 * row, 1, col);
             }
         }
@@ -1681,9 +1706,10 @@ fn draw(c: &mut Canvas, t: &mut Text, d: &Data, z: Option<&Saziye>, now: DateTim
             let tr = R { x: q.x + ik + ARA, y: q.y, w: q.w - ik - ARA, h: s };
             let k = t.fit(&temp, tr.w, tr.h * 16 / 12);
             let w_ = t.width(&temp, k);
-            t.kalin = true;
+            // gündüz çok hafif gölge (%15), gece parıltı yarı güçte (yazının varsayılan koyu gölgesi abartılıydı)
+            (t.kalin, t.hale, t.golge) = (true, HALE / 2, Some(if gk { 0xd9_000000 } else { 0x50_000000 }));
             t.hizali(2, c, &temp, tr.x + tr.w - w_, tr.y + (tr.h - CAP * k) / 2, k, ink(NANE.0, 0x14204a), ink(NANE.1, 0x14204a));
-            (t.kalin, t.parilti) = (false, false);
+            (t.kalin, t.parilti, t.hale, t.golge) = (false, false, HALE, None);
             t.draw(c, desc(code), rest.x, rest.y, 1, ink(NANE.0, NANE_K.1), ink(NANE.1, NANE_K.1));
             // rüzgâr: durumdan küçük, Lucide wind ikonu yazının başında, aynı gri
             let gri = ink(0xb0bce0, 0x5a6585);

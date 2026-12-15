@@ -82,4 +82,4 @@ open --env PANO_DENE="61,1290" ~/Applications/Dashboard.app
 
 Kodun tamamı `src/main.rs` dosyasında. Fotoğraflar, maskeler ve sprite'lar `assets/` altında, binary'nin içine gömülü. `tools/` altındaki Python betikleri bu assetleri üretir: `canli.py` canlı nesneleri ve gök dokularını, `minare.py` minare kandili görselini, `lucide_alt.py` ikon fontu alt kümesini. `arsiv/` panonun eski Python sürümü.
 
-Fontlar: Nunito (OFL, `assets/Nunito-OFL.txt`), ikonlar için [Lucide](https://lucide.dev) ikon fontunun alt kümesi (ISC, `assets/Lucide-LICENSE.txt`; `tools/lucide_alt.py` üretir). `install.sh` sistemdeki SF Rounded'dan 500 ve 800 ağırlıklı kopyalar çıkarır, 800 yalnız sıcaklık ve kartlardaki büyük sayıda kullanılır. Piksel temada Pixellari kullanılıyor.
+Fontlar: Nunito (OFL, `assets/Nunito-OFL.txt`), ikonlar için [Lucide](https://lucide.dev) ikon fontunun alt kümesi (ISC, `assets/Lucide-LICENSE.txt`; `tools/lucide_alt.py` üretir). `install.sh` sistemdeki SF Rounded'dan 500 ve 600 ağırlıklı kopyalar çıkarır, 600 yalnız hava kartındaki sıcaklıkta kullanılır. Piksel temada Pixellari kullanılıyor.
