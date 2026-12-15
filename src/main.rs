@@ -74,6 +74,13 @@ fn parse_toplanti(v: &Value) -> Vec<(u32, String, u8)> {
     v.as_array().map_or(vec![], |l| l.iter().filter_map(|e| Some((hm(e["start"].as_str()?)?, e["title"].as_str()?.to_string(), platform(e["link"].as_str().unwrap_or(""))))).collect())
 }
 
+/// Toplantıya kalan: 60 dk altı "N dk", üstü yarım saate yuvarlı "~2.5 Saat"
+fn kalan_yazi(dk: u32) -> String {
+    if dk < 60 { return format!("{dk} dk"); }
+    let y = (dk + 15) / 30; // yarım saat adedi, en yakına
+    if y % 2 == 0 { format!("~{} Saat", y / 2) } else { format!("~{}.5 Saat", y / 2) }
+}
+
 /// Hafta içi 09-18 arası, bugünün henüz başlamamış ilk toplantısı: ad, kalan dakika, saat, platform
 fn siradaki_toplanti(l: &[(u32, String, u8)], now: DateTime<Local>) -> Option<(&str, u32, u32, u8)> {
     let m = now.hour() * 60 + now.minute();
@@ -1725,7 +1732,7 @@ fn draw(c: &mut Canvas, t: &mut Text, d: &Data, z: Option<&Saziye>, now: DateTim
     if let Some((ad, kalan, bas, pl)) = toplanti {
         let gun = dl > esik;
         t.golge = None;
-        let son = format!("{kalan} dk / {}", hhmm(bas));
+        let son = format!("{} / {}", kalan_yazi(kalan), hhmm(bas));
         let (ix, iy, iw) = (tk.x + DOLGU, tk.y + DOLGU, CAP);
         // yazılar YAZI oranında, bu çipte ayrıca TOPLANTI_YAZI oranında küçük basılır: sığma ölçüsü de öyle
         let gw = |t: &mut Text, s: &str| (t.width(s, 1) as f32 * YAZI * TOPLANTI_YAZI) as i32;
@@ -4195,6 +4202,7 @@ mod tests {
         assert_eq!(siradaki_toplanti(&l, an(15, 8, 50)), None); // mesai dışı
         assert_eq!(siradaki_toplanti(&l, an(15, 15, 0)), None); // toplantı kalmadı
         assert_eq!(siradaki_toplanti(&l, an(13, 9, 50)), None); // pazar
+        assert_eq!([10, 59, 60, 74, 75, 161, 180].map(kalan_yazi), ["10 dk", "59 dk", "~1 Saat", "~1 Saat", "~1.5 Saat", "~2.5 Saat", "~3 Saat"]);
     }
     #[test]
     fn bugu_netle_geri_alir() {
