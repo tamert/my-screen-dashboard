@@ -365,6 +365,7 @@ struct Text {
     ortu: Option<(R, usize, usize)>, // menü kutusu: kayıtlardaki ilk n yazı ve m cam onun altında kalır (kutunun içine basılmaz)
     hiza: u8,
     parilti: bool,
+    solma: bool, // kayıtta: yazı kırpmanın (c.clip) sağ kenarına doğru solarak biter
     olcek: f32, // kayıtta ek küçültme (gerçekçi tema, dar kutular): yazı kutusunda ortalı küçülür
 }
 
@@ -374,10 +375,10 @@ struct Cam { r: R, clip: Option<R>, kenar: u32, yaricap: f32, parlak: bool }
 
 /// Kayıtlı yazı: canvas koordinatında piksel kutusu (x, y büyük harf üstü, w genişlik) ve çizim ayarları.
 #[derive(Clone, PartialEq)]
-struct Yazi { s: String, x: i32, y: i32, w: i32, k: i32, top: u32, bot: u32, golge: Option<u32>, clip: Option<R>, hiza: u8, parilti: bool, ikon: u8, olcek: f32 }
+struct Yazi { s: String, x: i32, y: i32, w: i32, k: i32, top: u32, bot: u32, golge: Option<u32>, clip: Option<R>, hiza: u8, parilti: bool, ikon: u8, olcek: f32, solma: bool }
 
 impl Text {
-    fn yeni(font: fontdue::Font) -> Text { Text { font, cache: HashMap::new(), golge: None, kayit: None, camlar: vec![], ortu: None, hiza: 0, parilti: false, olcek: 1.0 } }
+    fn yeni(font: fontdue::Font) -> Text { Text { font, cache: HashMap::new(), golge: None, kayit: None, camlar: vec![], ortu: None, hiza: 0, parilti: false, olcek: 1.0, solma: false } }
     /// Cam panelin kenarı: kayıtta ekran çözünürlüğünde yuvarlak köşe + ince kenar (+ üst parlaklık), yoksa piksel çerçeve.
     fn cam(&mut self, c: &mut Canvas, r: R, kenar: u32, yaricap: f32, parlak: bool) {
         if self.kayit.is_some() { self.camlar.push(Cam { r, clip: c.clip, kenar, yaricap, parlak }) } else { c.frame(r, kenar) }
@@ -387,7 +388,7 @@ impl Text {
     /// Kayıt yoksa ya da emoji fontu çizilemiyorsa false: çağıran piksel ikonu canvas'a çizer.
     fn kaydet_ikon(&mut self, c: &Canvas, s: String, r: R, bayrak: bool, tur: u8) -> bool {
         let Some(l) = self.kayit.as_mut().filter(|_| tur != 1 || emoji_var()) else { return false };
-        l.push(Yazi { s, x: r.x, y: r.y, w: r.w, k: r.h, top: 0, bot: 0, golge: bayrak.then_some(0), clip: c.clip, hiza: 0, parilti: false, ikon: tur, olcek: 1.0 });
+        l.push(Yazi { s, x: r.x, y: r.y, w: r.w, k: r.h, top: 0, bot: 0, golge: bayrak.then_some(0), clip: c.clip, hiza: 0, parilti: false, ikon: tur, olcek: 1.0, solma: false });
         true
     }
     /// Bir sonraki draw'ı geçici hizayla çağırır.
@@ -411,7 +412,7 @@ impl Text {
         if self.kayit.is_some() {
             let w = self.width(s, k);
             let golge = golge.or((k >= 2).then_some(0x50_000000));
-            let y_ = Yazi { s: s.to_string(), x, y, w, k, top, bot, golge, clip: c.clip, hiza: self.hiza, parilti: self.parilti, ikon: 0, olcek: self.olcek };
+            let y_ = Yazi { s: s.to_string(), x, y, w, k, top, bot, golge, clip: c.clip, hiza: self.hiza, parilti: self.parilti, ikon: 0, olcek: self.olcek, solma: self.solma };
             self.kayit.as_mut().unwrap().push(y_);
             return x + w;
         }
@@ -533,14 +534,16 @@ fn bulanik(m: &fontdue::Metrics, b: &[u8], r: usize) -> Vec<u8> {
 
 /// Kaplama bitmap'ini (bw genişlik) ekran tamponuna (o, genişlik ow) gx,gy'ye, kırpma kutusu k [x0,y0,x1,y1] içinde
 /// satır rengi `renk(y)` ve alfa (0..255) ile karıştırır.
-fn bas(o: &mut [u32], ow: i32, k: [i32; 4], bmp: &[u8], bw: usize, gx: i32, gy: i32, renk: &dyn Fn(i32) -> u32, alfa: u32) {
+/// sol: (bitiş x, genişlik) solma; genişlik 0 ise yok, varsa bitişe yaklaştıkça saydamlaşır
+fn bas(o: &mut [u32], ow: i32, k: [i32; 4], bmp: &[u8], bw: usize, gx: i32, gy: i32, renk: &dyn Fn(i32) -> u32, alfa: u32, sol: (i32, i32)) {
     if bw == 0 { return; }
     let bh = (bmp.len() / bw) as i32;
     for yy in gy.max(k[1])..(gy + bh).min(k[3]) {
         let col = renk(yy);
         let satir = &bmp[(yy - gy) as usize * bw..][..bw];
         for xx in gx.max(k[0])..(gx + bw as i32).min(k[2]) {
-            let a = satir[(xx - gx) as usize] as u32 * alfa / 255;
+            let mut a = satir[(xx - gx) as usize] as u32 * alfa / 255;
+            if sol.1 > 0 { a = a * (sol.0 - xx).clamp(0, sol.1) as u32 / sol.1 as u32; }
             if a > 0 {
                 let d = &mut o[(yy * ow + xx) as usize];
                 *d = karis(*d, col, a);
@@ -687,6 +690,8 @@ fn yazilar(o: &mut [u32], ow: i32, oh: i32, y: &mut Yazici, l: &[Yazi], dot: i32
         let golge = t.golge.map(|c| (c & 0xffffff, 255 - (c >> 24)));
         let ofs = (dot / 3).clamp(1, 2);
         for k in disla(k, ortu.filter(|o| n < o.1).map(|o| o.0)) {
+        // solma: kırpmanın sağ kenarındaki son ~1 satır boyu
+        let sol = match (t.solma, t.clip) { (true, Some(c)) => (ekran(c.x + c.w, 0).0, CAP * dot), _ => (0, 0) };
         let mut pen = x0;
         for ch in t.s.chars() {
             // önce önbelleğe al, sonra iki alanı birlikte salt okunur kullan
@@ -699,12 +704,12 @@ fn yazilar(o: &mut [u32], ow: i32, oh: i32, y: &mut Yazici, l: &[Yazi], dot: i32
             if m.width == 0 { continue; }
             if let Some((hb, hp)) = y.hale.get(&(ch, px)).filter(|_| t.parilti) {
                 // neon: rengin geniş yumuşak hâlesi, yazıyla aynı dikey gradyan
-                bas(o, ow, k, hb, m.width + 2 * hp, gx - *hp as i32, gy - *hp as i32, &renk, 110);
+                bas(o, ow, k, hb, m.width + 2 * hp, gx - *hp as i32, gy - *hp as i32, &renk, 110, sol);
             }
             if let Some((gc, ga)) = golge {
-                bas(o, ow, k, bl, m.width + 2 * rr, gx - *rr as i32 + ofs, gy - *rr as i32 + ofs, &|_| gc, ga);
+                bas(o, ow, k, bl, m.width + 2 * rr, gx - *rr as i32 + ofs, gy - *rr as i32 + ofs, &|_| gc, ga, sol);
             }
-            bas(o, ow, k, b, m.width, gx, gy, &renk, 255);
+            bas(o, ow, k, b, m.width, gx, gy, &renk, 255, sol);
         }
         }
     }
@@ -1716,20 +1721,14 @@ fn draw(c: &mut Canvas, t: &mut Text, d: &Data, z: Option<&Saziye>, now: DateTim
         t.draw(c, &format!("{}  VAKİTLER YÜKLENİYOR", d.sehir), head.x, head.y, 1, ink(CYAN, 0x0a4a6e), ink(CYAN, 0x0a4a6e));
     }
 
-    // --- toplantı çipi: platform ikonu, ad sığmazsa ".." ile kesilir, " - 10 dk / 13:46" ---
+    // --- toplantı çipi: platform ikonu, ad (sığmazsa sağ ucu solar), sağa yaslı "10 dk / 13:46" ---
     if let Some((ad, kalan, bas, pl)) = toplanti {
         let gun = dl > esik;
         t.golge = None;
-        let son = format!(" - {kalan} dk / {}", hhmm(bas));
+        let son = format!("{kalan} dk / {}", hhmm(bas));
         let (ix, iy, iw) = (tk.x + DOLGU, tk.y + DOLGU, CAP);
         // yazılar YAZI oranında, bu çipte ayrıca TOPLANTI_YAZI oranında küçük basılır: sığma ölçüsü de öyle
         let gw = |t: &mut Text, s: &str| (t.width(s, 1) as f32 * YAZI * TOPLANTI_YAZI) as i32;
-        let yer = tk.w - 2 * DOLGU - iw - 3 - gw(t, &son);
-        let mut ad = ad.to_string();
-        if gw(t, &ad) > yer {
-            while !ad.is_empty() && gw(t, &ad) + gw(t, "..") > yer { ad.pop(); }
-            ad = format!("{}..", ad.trim_end());
-        }
         cam_kart(c, t, tk, gun);
         let ik = R { x: ix, y: iy, w: iw, h: CAP };
         match pl {
@@ -1738,9 +1737,18 @@ fn draw(c: &mut Canvas, t: &mut Text, d: &Data, z: Option<&Saziye>, now: DateTim
             TEAMS => { c.fill(ik, 0x5b5fc7); t.cam(c, ik, 0x5b5fc7, 2.0, false); t.center(c, "T", ik, 1, WHITE, WHITE); }
             _ => t.center(c, "\u{f233}", ik, 1, ink(NANE.0, NANE_K.0), ink(NANE.1, NANE_K.1)),
         }
+        // süre ve saat sağa yaslı; ad solda kalan yere, sığmazsa sağ ucu solarak biter
+        let (yazi, soluk) = ((ink(WHITE, 0x14204a), ink(0xd8e0ff, 0x2a3f80)), (ink(0xc8d4ff, 0x3a4a78), ink(0xb0bce0, 0x4a5a88)));
+        let sag = tk.x + tk.w - DOLGU;
         t.olcek = TOPLANTI_YAZI;
-        t.draw(c, &format!("{ad}{son}"), ix + iw + 3, iy, 1, ink(WHITE, 0x14204a), ink(0xd8e0ff, 0x2a3f80));
-        t.olcek = 1.0;
+        let sx = sag - t.width(&son, 1);
+        t.hizali(2, c, &son, sx, iy, 1, soluk.0, soluk.1);
+        let ax = ix + iw + 3;
+        let alan = R { x: ax, y: tk.y, w: sag - gw(t, &son) - 4 - ax, h: tk.h };
+        t.solma = gw(t, ad) > alan.w;
+        let eski = std::mem::replace(&mut c.clip, Some(alan));
+        t.draw(c, ad, ax, iy, 1, yazi.0, yazi.1);
+        (c.clip, t.solma, t.olcek) = (eski, false, 1.0);
     }
 
     // --- hava alanı ---
