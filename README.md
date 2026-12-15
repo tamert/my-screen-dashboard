@@ -16,7 +16,7 @@ Yağmur yağarken sahneye buğulu bir camın arkasından bakılır. Camda küç�
 
 | Yağmurlu | Yağmurlu gece |
 |---|---|
-| ![Yağmurlu](ekran/yagmurlu.jpg) | ![Yağmurlu gece](ekran/yagmurlu_gece.jpg) |
+| ![Yağmurlu (gök gürültülü)](ekran/yagmurlu.jpg) | ![Yağmurlu gece](ekran/yagmurlu_gece.jpg) |
 
 Mübarek gecelerde ve Perşembe akşamları minare kandili yanar: minarenin gövdesinde noktalı LED şeritler, şerefelerde çelenkler ve çevresinde hafif bir hâle. Aşağıdaki görüntü yağmurlu bir mübarek gece.
 
@@ -30,7 +30,7 @@ Mübarek gecelerde ve Perşembe akşamları minare kandili yanar: minarenin göv
 - Dönüşümlü kartlar: dünkü commit sayısı, Loki hata özeti, ClickUp'ta biten ve açık işler
 - Şaziye köşesi: masaüstü asistanının ruh hali ve 64x64 piksel çizimi
 
-Kartlar liquid glass camdan: arkadaki şehir kart kenarlarında hafifçe bükülür, kenarda ince bir renk saçağı ve köşelerde parlama olur. Fare bir kartın üstüne gelince o kartın kırılması kısa bir an güçlenir, fare ayrılınca eski haline döner. Cam, Amir Mushich'in [Liquid Glass](https://amirmushich.com/lab/liquid-glass/) WebGL shader'ının CPU'ya uyarlanmış hali.
+Kartlar liquid glass camdan, ince beyaz kenarlı ve altlarında yumuşak bir gölge var: arkadaki şehir kart kenarlarında hafifçe bükülür, kenarda ince bir renk saçağı ve köşelerde parlama olur. Fare bir kartın üstüne gelince o kartın kırılması kısa bir an güçlenir, fare ayrılınca eski haline döner. Cam, Amir Mushich'in [Liquid Glass](https://amirmushich.com/lab/liquid-glass/) WebGL shader'ının CPU'ya uyarlanmış hali.
 
 Ekranda iz kalmasın diye arayüz katmanı 4 dakikada bir 2 piksel kayar.
 
@@ -80,6 +80,6 @@ open --env PANO_DENE="61,1290" ~/Applications/Dashboard.app
 
 ## Yapı
 
-Kodun tamamı `src/main.rs` dosyasında. Fotoğraflar, maskeler ve sprite'lar `assets/` altında, binary'nin içine gömülü. `tools/` altındaki Python betikleri bu assetleri üretir: `canli.py` canlı nesneleri ve gök dokularını, `minare.py` minare kandili görselini. `arsiv/` panonun eski Python sürümü.
+Kodun tamamı `src/main.rs` dosyasında. Fotoğraflar, maskeler ve sprite'lar `assets/` altında, binary'nin içine gömülü. `tools/` altındaki Python betikleri bu assetleri üretir: `canli.py` canlı nesneleri ve gök dokularını, `minare.py` minare kandili görselini, `lucide_alt.py` ikon fontu alt kümesini. `arsiv/` panonun eski Python sürümü.
 
-Fontlar: Nunito (OFL, `assets/Nunito-OFL.txt`) ve Material Symbols Rounded (Apache 2.0, `assets/MaterialSymbols-LICENSE.txt`). Piksel temada Pixellari kullanılıyor.
+Fontlar: Nunito (OFL, `assets/Nunito-OFL.txt`), ikonlar için [Lucide](https://lucide.dev) ikon fontunun alt kümesi (ISC, `assets/Lucide-LICENSE.txt`; `tools/lucide_alt.py` üretir). `install.sh` sistemdeki SF Rounded'dan 500 ve 800 ağırlıklı kopyalar çıkarır, 800 yalnız sıcaklık ve kartlardaki büyük sayıda kullanılır. Piksel temada Pixellari kullanılıyor.

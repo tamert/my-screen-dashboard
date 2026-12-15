@@ -4,12 +4,15 @@ set -e
 cd "$(dirname "$0")"
 cargo build --release
 # gerçekçi tema fontu: sistemdeki değişken SF Rounded'ın 500 ağırlıklı kopyası (Apple fontu, repoya girmez). Olmazsa Nunito kullanılır.
-SF="$HOME/.config/dashboard/sf_rounded.ttf"
-if [ ! -f "$SF" ]; then
+# 800 ağırlıklı kopya yalnız sıcaklık ve kartlardaki büyük sayı için; yoksa onlar da 500 ile basılır.
+for W in 500 800; do
+  SF="$HOME/.config/dashboard/sf_rounded.ttf"
+  [ "$W" = 500 ] || SF="$HOME/.config/dashboard/sf_rounded_$W.ttf"
+  [ -f "$SF" ] && continue
   [ -x arsiv/venv/bin/python ] || { python3 -m venv arsiv/venv && arsiv/venv/bin/pip -q install fonttools; } || true
   mkdir -p "$(dirname "$SF")"
-  arsiv/venv/bin/python -m fontTools.varLib.instancer -q /System/Library/Fonts/SFNSRounded.ttf wght=500 GRAD=400 -o "$SF" || true
-fi
+  arsiv/venv/bin/python -m fontTools.varLib.instancer -q /System/Library/Fonts/SFNSRounded.ttf wght=$W GRAD=400 -o "$SF" || true
+done
 APP="$HOME/Applications/Dashboard.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp assets/icon.icns "$APP/Contents/Resources/icon.icns"
