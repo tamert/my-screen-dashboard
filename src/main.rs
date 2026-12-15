@@ -1764,11 +1764,11 @@ fn draw(c: &mut Canvas, t: &mut Text, d: &Data, z: Option<&Saziye>, now: DateTim
     if let Some(w) = &d.weather {
         let s = (q.h * 52 / 100).min(q.w * 42 / 100);
         // üst kart: ikon + sıcaklık, durum, rüzgâr (rüzgâr satırı s+18'de, 12 yüksek)
-        // maket: üst kart her vakit koyu lacivert cam, yazıları açık
+        // üst kart diğer kartlar gibi: gündüz açık cam, koyu yazı; gece koyu cam, açık yazı
+        let gk = gercek && dl > esik;
         if gercek {
             let k = R { h: 2 * DOLGU + s + 30, ..we };
-            c.fill(k, 0x60_33478a); // gri görünmesin: biraz açık ve mavi
-            t.cam(c, k, 0x70_c8d4ff, KOSE, true);
+            cam_kart(c, t, k, gk);
         }
         let (ir, gun) = (R { x: q.x, y: q.y, w: s, h: s }, if hiz.is_some() || dene.is_some() { dl > 0.5 } else { w.day });
         if gercek {
@@ -1787,19 +1787,18 @@ fn draw(c: &mut Canvas, t: &mut Text, d: &Data, z: Option<&Saziye>, now: DateTim
         let ty = tr.y + (tr.h - CAP * k) / 2;
         if gercek {
             // nane-camgöbeği, hafif parlayan
-            t.parilti = true;
-            t.parilti = true;
-            t.center(c, &temp, R { y: ty, h: CAP * k, ..tr }, k, NANE.0, NANE.1);
+            t.parilti = !gk;
+            t.center(c, &temp, R { y: ty, h: CAP * k, ..tr }, k, ink(NANE.0, 0x14204a), ink(NANE.1, 0x2a3f80));
             t.parilti = false;
         } else {
             t.center(c, &temp, R { y: ty, h: CAP * k, ..tr }, k, ink(WHITE, 0x14204a), ink(0xb8c8ff, 0x2a3f80));
         }
 
         let rest = R { y: q.y + s + 3, h: q.h - s - 3, ..q };
-        if gercek { t.draw(c, desc(code), rest.x, rest.y, 1, NANE.0, NANE.1); }
+        if gercek { t.draw(c, desc(code), rest.x, rest.y, 1, ink(NANE.0, NANE_K.0), ink(NANE.1, NANE_K.1)); }
         else { t.draw(c, desc(code), rest.x, rest.y, 1, ink(0x9cff57, 0x1f5a10), ink(YELLOW, 0x5a4a00)); }
         let by = rest.y + 15;
-        let acik = |gece: u32, gun: u32| if gercek { WHITE } else { ink(gece, gun) };
+        let acik = |gece: u32, gun: u32| if gercek { ink(WHITE, 0x14204a) } else { ink(gece, gun) };
         t.draw(c, &format!("Rüzgar {} km/s", w.wind.round() as i64), rest.x, by, 1, acik(0x9fb4ff, 0x23306e), acik(0x9fb4ff, 0x23306e));
         // altta 14 nokta saat etiketlerine
         // gerçekçi: grafik kartı üst kartın ARA altında, çubuklar DOLGU içeride
@@ -1820,7 +1819,7 @@ fn draw(c: &mut Canvas, t: &mut Text, d: &Data, z: Option<&Saziye>, now: DateTim
                     // en yüksek pembe: aynı sağ kenara hizalı tabular rakamlar beyazın tam üstüne oturur
                     let yuk = format!("{}°", hi.round() as i64);
                     let yx = rest.x + rest.w - t.width(&yuk, 1);
-                    t.hizali(2, c, &yuk, yx, rest.y, 1, PEMBE, PEMBE);
+                    t.hizali(2, c, &yuk, yx, rest.y, 1, ink(PEMBE, 0xc0283c), ink(PEMBE, 0xc0283c));
                 }
             }
             // gündüz fotoğrafında grafiğin arkası açık cam
