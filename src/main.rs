@@ -1786,6 +1786,19 @@ fn draw(c: &mut Canvas, t: &mut Text, d: &Data, z: Option<&Saziye>, now: DateTim
                 } else {
                     c.rect(bx, by, (bw - 1).max(1), bh, col);
                 }
+                // gerçekçi: şimdiki saatin çubuğunun üstünde küçük aşağı üçgen
+                if gercek && i as u32 == now.hour() {
+                    let olc = 0.5;
+                    (t.olcek, t.golge) = (olc, Some(0xb0_0a1430));
+                    // taban çizgisi çubuğun 1 birim üstünde (küçültülen yazı kutuda dikey ortalanır)
+                    let oy = (by - 1 - CAP + ((1.0 - YAZI * olc) * CAP as f32 / 2.0) as i32).max(bars.y - DOLGU - 2);
+                    // renk o saatin derecesinden: 5° ve altı mavi, 30° ve üstü pembe (min/maks renklerinin parlağı)
+                    let r = mix(ink(0xb8e0ff, 0x1a7ab0), ink(0xff9cc0, 0xe0365a), ((v - 5.0) / 25.0) as f32);
+                    t.hizali(1, c, "▼", bx, oy, 1, r, r);
+                    // kutu çubukla aynı genişlikte: üçgen ekran çözünürlüğünde çubuğun tam ortasına oturur
+                    if let Some(y) = t.kayit.as_mut().and_then(|l| l.last_mut()) { y.w = (bw - 1).max(1); }
+                    (t.olcek, t.golge) = (1.0, None);
+                }
             }
         }
     } else {
