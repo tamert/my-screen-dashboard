@@ -1903,9 +1903,9 @@ fn draw(c: &mut Canvas, t: &mut Text, d: &Data, z: Option<&Saziye>, now: DateTim
         let (s1, s2) = q.split_v(50);
         let date = format!("{} {} {}", now.day(), MONTHS[now.month0() as usize], now.year());
         let ty = s1.y + (s1.h - CAP) / 2;
-        // gündüz açık camda beyaz okunmuyordu: diğer kartlar gibi lacivert
-        t.golge = None;
-        t.center(c, &date, R { y: ty, h: CAP, ..q }, 1, ink(0xf4f0ff, 0x14204a), ink(0xd8d0f8, 0x2a3f80));
+        // gündüz hava grafiğinin saat etiketleriyle aynı: açık mavi, koyu gölgeli
+        t.golge = gun.then_some(0x60_0a1430);
+        t.center(c, &date, R { y: ty, h: CAP, ..q }, 1, ink(0xf4f0ff, 0xe4f2ff), ink(0xd8d0f8, 0xc8e4ff));
         // gün hapı
         let pw = (t.width(DAYS[wd], 1) + 6 * DOLGU).min(q.w);
         let ph = (CAP + 6).min(s2.h);
