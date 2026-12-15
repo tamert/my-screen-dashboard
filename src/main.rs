@@ -1676,7 +1676,8 @@ fn draw(c: &mut Canvas, t: &mut Text, d: &Data, z: Option<&Saziye>, now: DateTim
 
     // --- hava alanı ---
     t.golge = golge;
-    let q = if gercek { we.inset(DOLGU) } else { we.inset(4) };
+    // gerçekçi temada yanlarda DOLGU'dan biraz fazla boşluk: ikon ve sıcaklık kart kenarına yapışık durmasın
+    let q = if gercek { let q = we.inset(DOLGU); R { x: q.x + 3, w: q.w - 6, ..q } } else { we.inset(4) };
     if let Some(w) = &d.weather {
         let s = (q.h * 52 / 100).min(q.w * 42 / 100);
         // üst kart: ikon + sıcaklık, durum, rüzgâr (rüzgâr satırı s+18'de, 12 yüksek)
@@ -1730,6 +1731,8 @@ fn draw(c: &mut Canvas, t: &mut Text, d: &Data, z: Option<&Saziye>, now: DateTim
         // gerçekçi: grafik kartı üst kartın ARA altında, çubuklar DOLGU içeride
         let ust = if gercek { 12 + 2 * DOLGU + ARA } else { 16 };
         let bars = R { y: by + ust, h: rest.y + rest.h - by - ust - if gercek { 18 } else { 14 }, ..rest };
+        // grafik kartı üst kartın yan boşluğunu almaz, çubuklar eski genişliğinde kalır
+        let bars = if gercek { R { x: we.x + DOLGU, w: we.w - 2 * DOLGU, ..bars } } else { bars };
         if !w.hourly.is_empty() && bars.h > 2 {
             let (lo, hi) = w.hourly.iter().fold((f64::MAX, f64::MIN), |(a, b), &v| (a.min(v), b.max(v)));
             let n = w.hourly.len() as i32;
