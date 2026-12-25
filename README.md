@@ -27,6 +27,7 @@ Mübarek gecelerde ve Perşembe akşamları minare kandili yanar: minarenin göv
 - Namaz vakitleri, sıradaki vakte kalan süre, Ramazan'da iftar ve sahur sayacı ([Aladhan](https://aladhan.com/prayer-times-api), Diyanet yöntemi)
 - Anlık hava, günlük en düşük ve en yüksek sıcaklık, saatlik sıcaklık grafiği ([Open-Meteo](https://open-meteo.com))
 - Altın, dolar ve euro ([Truncgil Finans](https://finans.truncgil.com))
+- Claude kotası (gerçekçi tema): 5 saatlik ve haftalık kullanım yüzdesi, sıfırlanma saati
 - Dönüşümlü kartlar: dünkü commit sayısı, Loki hata özeti, ClickUp'ta biten ve açık işler
 - Şaziye köşesi: masaüstü asistanının ruh hali ve 64x64 piksel çizimi
 
@@ -58,6 +59,7 @@ Pano bu dosyaları okur, yoksa ilgili kart görünmez.
 
 - `~/.config/dashboard/saziye.txt`: Şaziye'nin duygusu, tek satır yazısı ve isteğe bağlı piksel çizimi. Biçim `src/main.rs` içindeki `parse_saziye` açıklamasında.
 - `saziye.txt` ile aynı klasördeki `veri/pano_bilgi.json` (commit, Loki, ClickUp) ve `veri/duygu.json`
+- `~/.config/dashboard/claude.json`: Claude Code'un durum satırına verdiği JSON (`rate_limits` alanı okunur). `~/.claude/settings.json` içindeki `statusLine.command` başına `tee ~/.config/dashboard/claude.json | ` eklenince Claude Code çalıştıkça güncellenir
 
 ## Deneme için ortam değişkenleri
 

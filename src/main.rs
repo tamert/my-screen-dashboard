@@ -60,12 +60,32 @@ struct Data {
     weather: Option<Weather>,
     piyasa: Option<[(f64, f64); 3]>, // gram altın, dolar, euro: (satış, günlük değişim %)
     toplanti: Vec<(u32, String, u8)>, // bugünün toplantıları: (başlangıç dakikası, ad, platform), Şaziye'nin takvim.py'sinden
+    kota: Kota,
+}
+
+/// Claude kullanım kotası: 5 saatlik ve haftalık pencere, her biri (kullanılan %, sıfırlanma epoch sn)
+type Kota = [Option<(f64, i64)>; 2];
+
+/// Claude Code'un durum satırına verdiği JSON'daki `rate_limits` (~/.config/dashboard/claude.json, bkz. README)
+fn parse_kota(v: &Value) -> Kota {
+    ["five_hour", "seven_day"].map(|k| { let p = &v["rate_limits"][k]; Some((p["used_percentage"].as_f64()?, p["resets_at"].as_i64()?)) })
+}
+
+/// Dosyayı birden çok Claude oturumu yazar, boştaki oturum bayat değer bırakabilir: yeni pencere kazanır,
+/// aynı pencerede (±60 sn) kullanım yalnız artar, eski pencere yok sayılır.
+fn kota_birlestir(eski: Kota, yeni: Kota) -> Kota {
+    std::array::from_fn(|i| match (eski[i], yeni[i]) {
+        (Some(e), Some(y)) if y.1 > e.1 + 60 => Some(y),
+        (Some(e), Some(y)) if y.1 >= e.1 - 60 => Some((e.0.max(y.0), e.1)),
+        (e, y) => e.or(y),
+    })
 }
 
 /// Toplantı platformu (linkten): 0 diğer, 1 Meet, 2 Teams, 3 Zoom
 const MEET: u8 = 1;
 const TEAMS: u8 = 2;
 const ZOOM: u8 = 3;
+const KOTA_YAZI: f32 = 0.68; // Claude kotası kartında yazı, diğer kartlara göre
 const TOPLANTI_YAZI: f32 = 0.8; // toplantı çipinde yazı, vakit çipine göre
 
 /// Şaziye'nin takvim.py çıktısı ([{"title","start":"HH:MM","link",..}]) -> (dakika, ad, platform)
@@ -518,8 +538,10 @@ struct Yazici {
 impl Yazici {
     fn yukle(piksel: &fontdue::Font) -> Yazici {
         // SF Rounded 500: Apple fontu repoya gömülmez, install.sh sistemdeki değişken fonttan orta kalın kopyasını üretir; yoksa Nunito
-        let oku = |ad: &str| std::fs::read(ayar_yolu().with_file_name(ad)).ok().and_then(|b| fontdue::Font::from_bytes(b, Default::default()).ok());
-        let font = oku("sf_rounded.ttf").unwrap_or_else(|| fontdue::Font::from_bytes(NUNITO, Default::default()).expect("Nunito-Bold.ttf"));
+        // ligatür/alternatif glifler yüklenmez: yalnız karakterle çiziliyor, font başına ~4 MB
+        let ayar = || fontdue::FontSettings { load_substitutions: false, ..Default::default() };
+        let oku = |ad: &str| std::fs::read(ayar_yolu().with_file_name(ad)).ok().and_then(|b| fontdue::Font::from_bytes(b, ayar()).ok());
+        let font = oku("sf_rounded.ttf").unwrap_or_else(|| fontdue::Font::from_bytes(NUNITO, ayar()).expect("Nunito-Bold.ttf"));
         let oran = font.metrics('H', 100.0).height as f32 / 100.0;
         let ikon = fontdue::Font::from_bytes(IKON_FONT, Default::default()).expect("lucide-subset.ttf");
         Yazici { font, kalin: oku("sf_rounded_600.ttf"), agir: false, ikon, oran, pcap: piksel.metrics('H', PX).height as f32, cache: HashMap::new(), hale: HashMap::new() }
@@ -528,7 +550,7 @@ impl Yazici {
     fn glyph(&mut self, ch: char, px: u32) -> &(fontdue::Metrics, Vec<u8>, Vec<u8>, usize) {
         // ponytail: boyutlar sabit kümeden gelir ama sığdırma küçültmesi çeşitlendirir; büyürse topluca sil
         if self.cache.len() > 1500 { self.cache.clear(); self.hale.clear(); }
-        let f = if ikon_mu(ch) { &self.ikon } else if self.agir { self.kalin.as_ref().unwrap_or(&self.font) } else { &self.font };
+        let f = yazi_fontu(&self.ikon, &self.kalin, &self.font, self.agir, ch);
         self.cache.entry((ch, px, self.agir)).or_insert_with(|| {
             let (m, b) = f.rasterize(ch, px as f32);
             let r = (px as usize / 40).max(1);
@@ -551,10 +573,17 @@ impl Yazici {
 
     /// Sığdırma genişliği: her rakam en geniş rakam sayılır. Tek tek basılan saat rakamlarında dar "1" diğerlerinden
     /// büyük çıkıyordu; böylece aynı kutudaki her rakam aynı boyda olur.
-    fn sigdirma(&mut self, s: &str, px: u32) -> f32 {
-        let rakam = ('0'..='9').map(|d| self.glyph(d, px).0.advance_width).fold(0.0, f32::max);
-        s.chars().map(|ch| if ch.is_ascii_digit() { rakam } else { self.glyph(ch, px).0.advance_width }).sum()
+    /// Yalnız ölçü: glif rasterlenmez, önbelleğe girmez.
+    fn sigdirma(&self, s: &str, px: u32) -> f32 {
+        let rakam = self.rakam(px);
+        s.chars().map(|ch| if ch.is_ascii_digit() { rakam } else { self.en(ch, px) }).sum()
     }
+    fn en(&self, ch: char, px: u32) -> f32 { yazi_fontu(&self.ikon, &self.kalin, &self.font, self.agir, ch).metrics(ch, px as f32).advance_width }
+    fn rakam(&self, px: u32) -> f32 { ('0'..='9').map(|d| self.en(d, px)).fold(0.0, f32::max) }
+}
+
+fn yazi_fontu<'a>(ikon: &'a fontdue::Font, kalin: &'a Option<fontdue::Font>, font: &'a fontdue::Font, agir: bool, ch: char) -> &'a fontdue::Font {
+    if ikon_mu(ch) { ikon } else if agir { kalin.as_ref().unwrap_or(font) } else { font }
 }
 
 /// Glif kaplamasının iki geçişli kutu bulanığı (çadır profil), her yönde 2r pay; kayan toplamla O(piksel).
@@ -720,7 +749,7 @@ fn yazilar(o: &mut [u32], ow: i32, oh: i32, y: &mut Yazici, l: &[Yazi], dot: i32
         if g > bw as f32 && !tek_ikon { px = ((px as f32 * bw as f32 / g) as u32).max(6); }
         // rakamlar eşit genişlikte (tabular): sayı değişince yazı sağa sola kaymasın
         let g = y.sigdirma(&t.s, px);
-        let rakam_w = ('0'..='9').map(|d| y.glyph(d, px).0.advance_width).fold(0.0, f32::max);
+        let rakam_w = y.rakam(px);
         let x0 = bx as f32 + match t.hiza { 1 => (bw as f32 - g) / 2.0, 2 => bw as f32 - g, _ => 0.0 };
         // piksel fontla aynı taban çizgisi; küçültülen yazı kutusunda dikey ortada kalsın
         // tek ikonda ust..taban (renk geçişi ve ikonun dikey ortası) kutunun ortasına oturur
@@ -959,6 +988,52 @@ fn cam_kart(c: &mut Canvas, t: &mut Text, r: R, gun: bool) {
     // liquid glass: altındaki foto `birlestir`de bulanık gelir, üstüne hafif renk; kenar ve iç parıltı `camlar`da
     c.fill(r, if gun { 0xc8_ffffff } else { 0xa8_0c1434 });
     t.cam(c, r, if gun { 0x20_ffffff } else { 0x70_c8d4ff }, KOSE, true);
+}
+
+/// Claude kotası kartı: 5 saatlik ve haftalık pencere yan yana (kullanılan %, sıfırlanma saati, altında doluluk çubuğu).
+fn kota_kart(c: &mut Canvas, t: &mut Text, r: R, kota: &Kota, now: DateTime<Local>, gun: bool) {
+    // küçük ve renkli yazı gündüz açık camda, açık cephenin önünde okunmuyor: zemin gündüz de koyu cam, yazı her vakit açık
+    c.fill(r, if gun { 0x73_0c1434 } else { 0xa8_0c1434 });
+    t.cam(c, r, if gun { 0x20_ffffff } else { 0x70_c8d4ff }, KOSE, true);
+    let (yazi, soluk) = (WHITE, 0xc8e4ff);
+    let golge = std::mem::replace(&mut t.golge, gun.then_some(0x30_0a1430));
+    let (x0, x1) = (r.x + DOLGU + 2, r.x + r.w - DOLGU - 2);
+    // yazı satırı üstte, çubuk altında; kart alçaksa (küçük ekran) yalnız yazı
+    let cubuk = r.h >= 17;
+    let y = r.y + (r.h - CAP) / 2 - if cubuk { 3 } else { 0 };
+    // Claude işareti: büyütülmüş "*"
+    t.olcek = 2.2;
+    t.center(c, "*", R { x: x0 - 2, y: r.y, w: 14, h: r.h }, 1, 0xf09a78, 0xe07a52);
+    t.olcek = KOTA_YAZI;
+    let en = |t: &mut Text, s: &str| (t.width(s, 1) as f32 * YAZI * KOTA_YAZI).ceil() as i32;
+    let bas = x0 + 14;
+    let orta = bas + (x1 - bas) * 47 / 100; // haftalık sütun geniş: sıfırlanmada gün adı da var
+    for (i, (p, (a, b))) in kota.iter().zip([(bas, orta - 4), (orta + 4, x1)]).enumerate() {
+        let Some((yuzde, sifir)) = *p else { continue };
+        let kalan = sifir - now.timestamp();
+        // sıfırlanma saati geçtiyse pencere boşaldı, yeni değer Claude kullanılınca gelir
+        let yuzde = if kalan > 0 { yuzde.clamp(0.0, 100.0) } else { 0.0 };
+        let saat = DateTime::from_timestamp(sifir, 0).filter(|_| kalan > 0).map_or("-".to_string(), |z| {
+            let z = z.with_timezone(&Local);
+            let s = hhmm(z.hour() * 60 + z.minute());
+            if i == 0 { s } else { format!("{} {s}", DAYS_TINY[z.weekday().num_days_from_monday() as usize]) }
+        });
+        let renk = if yuzde >= 90.0 { 0xff7a90 } else if yuzde >= 70.0 { 0xffb347 } else { NANE.0 };
+        let ad = ["5s", "7g"][i];
+        t.draw(c, ad, a, y, 1, yazi, yazi);
+        let yx = a + en(t, ad) + 3;
+        let yr = if yuzde >= 90.0 { 0xffb0bc } else { renk }; // kritikte yazı çubuktan açık: okunsun, alarmı çubuk taşır
+        t.draw(c, &format!("%{}", yuzde.round() as i64), yx, y, 1, yr, yr);
+        let w = t.width(&saat, 1);
+        t.hizali(2, c, &saat, b - w, y, 1, soluk, soluk);
+        if cubuk {
+            let cb = R { x: a, y: r.y + r.h - DOLGU - 3, w: b - a, h: 2 };
+            c.fill(cb, 0xa0_c0d0f0);
+            let dolu = (cb.w as f64 * yuzde / 100.0).round() as i32;
+            c.fill(R { w: if yuzde > 0.0 { dolu.max(1) } else { 0 }, ..cb }, renk);
+        }
+    }
+    (t.olcek, t.golge) = (1.0, golge);
 }
 
 // gerçekçi tema kart düzeni (canvas noktası, ~7 ekran px): kartlar arası ve kenar boşluğu, kart içi dolgu, köşe (~1rem)
@@ -1842,6 +1917,9 @@ fn draw(c: &mut Canvas, t: &mut Text, d: &Data, z: Option<&Saziye>, now: DateTim
         let alt = R { y: dt.y + dt.h - serit_h, h: serit_h, ..dt };
         cam_kart(c, t, ust, gun);
         cam_kart(c, t, alt, gun);
+        // Claude kotası: hava grafiği ile tarih kartı arasındaki boşlukta, yer varsa
+        let kk = R { h: ust.y - ARA - dt.y, ..dt };
+        if kk.h >= 12 && d.kota.iter().any(Option::is_some) { kota_kart(c, t, kk, &d.kota, now, gun); }
         let q = ust.inset(DOLGU);
         let (s1, s2) = q.split_v(50);
         let date = format!("{} {} {}", now.day(), MONTHS[now.month0() as usize], now.year());
@@ -2770,22 +2848,50 @@ const AMIR_AYRIS: f32 = 0.35; // renk ayrışması (dispersion/100)
 const AMIR_PARLA: f32 = 1.0;  // kenar parlaması (highlight/100)
 const VURGU_MS: i64 = 350;   // fare kartın üstüne gelince kırılmanın AMIR_TEPE'ye çıkışı (ve inişi)
 
+type Harita = std::rc::Rc<Vec<[f32; 5]>>;
+// kart boyu (en, boy, yarıçap) -> geometri haritası ve ekranda son görüldüğü an (`cam_supur` bayatları bırakır)
+thread_local!(static HARITA: std::cell::RefCell<Vec<((i32, i32, u32), Harita, Instant)>> = const { std::cell::RefCell::new(Vec::new()) });
+
+/// Kart geometrisi merkeze göre nokta simetrik: yalnız üst yarı saklanır (20 bayt/px), alt yarı `harita_oku`da aynalanır.
+fn amir_harita(kw: i32, kh: i32, yaricap: f32) -> Vec<[f32; 5]> {
+    (0..(kh + 1) / 2).flat_map(|y| (0..kw).map(move |x| amir_geo(kw, kh, yaricap, x, y))).collect()
+}
+
+fn harita_oku(h: &[[f32; 5]], n: usize, i: usize) -> [f32; 5] {
+    if i < h.len() { return h[i]; }
+    let g = h[n - 1 - i];
+    [-g[0], -g[1], g[2], g[3], g[4]]
+}
+
+/// Ekranda olmayan kartların arka planını ve 2 dakikadır görülmeyen boyların haritasını bırakır (harita kurmak 50-100 ms,
+/// iki boy arasında gidip gelen kart takılmasın). Bir şey bırakıldıysa true.
+fn cam_supur(onbellek: &mut Vec<([i32; 4], Vec<u32>, bool)>, ekranda: &[(i32, i32, i32, i32, f32)]) -> bool {
+    let n = onbellek.len();
+    onbellek.retain(|c| ekranda.iter().any(|e| c.0 == [e.0, e.1, e.2, e.3]));
+    HARITA.with(|h| {
+        let mut h = h.borrow_mut();
+        let m = h.len();
+        for k in h.iter_mut().filter(|k| ekranda.iter().any(|e| k.0 == (e.2 - e.0, e.3 - e.1, e.4.to_bits()))) { k.2 = Instant::now(); }
+        h.retain(|k| k.2.elapsed() < Duration::from_secs(120));
+        h.len() < m
+    }) || onbellek.len() < n
+}
+
 /// amirmushich.com liquid glass: WebGL2 fragment shader'ının CPU karşılığı (buzsuz, blur 0), kartın tamamı.
 /// Kırılma, tül ve parlama yalnız kart boyuna bağlı: boyut başına bir kez hesaplanır, kayan kartta her kare yalnız foto örneklenir.
 fn amir_kutu(foto: &[u32], w: i32, h: i32, e: (i32, i32, i32, i32, f32), buk: f32) -> Vec<u32> {
-    type Harita = std::rc::Rc<Vec<[f32; 5]>>;
-    thread_local!(static H: std::cell::RefCell<Vec<((i32, i32, u32), Harita)>> = const { std::cell::RefCell::new(Vec::new()) });
     let (kw, kh) = (e.2 - e.0, e.3 - e.1);
     let key = (kw, kh, e.4.to_bits());
-    let harita = H.with(|h| {
+    let harita = HARITA.with(|h| {
         let mut h = h.borrow_mut();
         if let Some(m) = h.iter().find(|m| m.0 == key) { return m.1.clone(); }
         if h.len() >= 16 { h.remove(0); }
-        let m: Harita = std::rc::Rc::new((0..kh).flat_map(|y| (0..kw).map(move |x| amir_geo(kw, kh, e.4, x, y))).collect());
-        h.push((key, m.clone()));
+        let m = std::rc::Rc::new(amir_harita(kw, kh, e.4));
+        h.push((key, m.clone(), Instant::now()));
         m
     });
-    harita.iter().enumerate().map(|(i, g)| {
+    (0..(kw * kh) as usize).map(|i| {
+        let g = harita_oku(&harita, (kw * kh) as usize, i);
         let (x, y) = ((e.0 + i as i32 % kw) as f32 + 0.5, (e.1 + i as i32 / kw) as f32 + 0.5);
         let (ox, oy) = (g[0] * buk, g[1] * buk);
         let (sx, sy) = (x + ox, y + oy);
@@ -3951,6 +4057,11 @@ impl App {
             if let (Some(y), Some(l)) = (&mut self.yazici, &self.text.kayit) { yazilar(&mut f.cikis, sw, sh, y, l, dot, r, kay, ortu.map(|o| (o.0, o.1))); }
         }
         f.son_arac = simdi;
+        // saniyede bir: ekrandan giden kartların tamponları (kayan kart her karede yeni tampon bırakır)
+        if sn != f.son_sn {
+            let ekranda: Vec<_> = self.text.camlar.iter().map(|cm| cam_ekran(cm, dot, kay)).collect();
+            if cam_supur(&mut f.cam_onbellek, &ekranda) { bellek_birak(); }
+        }
         (f.son_sn, self.menu_kirli) = (sn, false);
         // sonraki karenin farkı için (tamponlar yeniden kullanılır)
         let mut o = self.onceki.take().unwrap_or_default();
@@ -4041,7 +4152,11 @@ impl ApplicationHandler for App {
         let now = Local::now();
         let s = now.num_seconds_from_midnight();
         if s != self.last {
-            self.last = s;
+            let ilk = std::mem::replace(&mut self.last, s) == u32::MAX;
+            if ilk || s % 10 == 0 {
+                let l = std::fs::read(self.saziye_path.with_file_name("claude.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
+                if let Some(v) = l { let mut d = self.data.lock().unwrap(); d.kota = kota_birlestir(d.kota, parse_kota(&v)); }
+            }
             if let Some(z) = &mut self.saziye {
                 // şaziye dosyası: saniyede bir stat, yalnızca mtime değişince yeniden oku
                 let mt = std::fs::metadata(&self.saziye_path).and_then(|m| m.modified()).ok();
@@ -4312,6 +4427,34 @@ mod tests {
         let (cx, cy) = (m.width / 2, m.height / 2);
         assert!(b[cy * m.width + cx] < 30, "güneşin ortası boş olmalı");
         assert!((0..m.width).any(|x| b[cy * m.width + x] > 200), "halka dolu olmalı");
+    }
+
+    #[test]
+    fn amir_harita_simetrik() {
+        // yarım harita + ayna, tam hesapla bit bit aynı (-0.0 == 0.0)
+        for (kw, kh, r) in [(180, 114, 27.0), (181, 115, 27.0), (120, 40, 20.0), (300, 201, 18.0)] {
+            let (h, n) = (amir_harita(kw, kh, r), (kw * kh) as usize);
+            for i in 0..n { assert_eq!(harita_oku(&h, n, i), amir_geo(kw, kh, r, i as i32 % kw, i as i32 / kw), "{kw}x{kh} {i}"); }
+        }
+    }
+
+    #[test]
+    fn yazi_olcusu() {
+        // rasterlemeden ölçülen genişlik çizilen glifinkiyle aynı
+        let mut y = Yazici::yukle(&fontdue::Font::from_bytes(include_bytes!("../Pixellari.ttf") as &[u8], Default::default()).unwrap());
+        for agir in [false, true] { y.agir = agir; for px in [9, 31, 57, 240] { for ch in "0189:%°İğŞ aW\u{e178}".chars() { let e = y.en(ch, px); assert_eq!(e, y.glyph(ch, px).0.advance_width); } } }
+    }
+
+    #[test]
+    fn kota() {
+        let v = serde_json::json!({ "rate_limits": { "five_hour": { "used_percentage": 42.5, "resets_at": 10_000 } } });
+        let k = parse_kota(&v);
+        assert_eq!(k, [Some((42.5, 10_000)), None]);
+        assert_eq!(parse_kota(&Value::Null), [None, None]);
+        assert_eq!(kota_birlestir(k, [None, Some((5.0, 9))]), [Some((42.5, 10_000)), Some((5.0, 9))]);
+        assert_eq!(kota_birlestir(k, [Some((30.0, 10_001)), None])[0], Some((42.5, 10_000))); // aynı pencere, bayat
+        assert_eq!(kota_birlestir(k, [Some((99.0, 5_000)), None])[0], Some((42.5, 10_000))); // eski pencere
+        assert_eq!(kota_birlestir(k, [Some((1.0, 28_000)), None])[0], Some((1.0, 28_000))); // yeni pencere
     }
 
     #[test]
