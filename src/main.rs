@@ -404,6 +404,7 @@ struct Text {
     kalin: bool, // kayıtta: SF Rounded 600 (sıcaklık), yoksa normal font
     hale: u8, // kayıtta: parıltılı yazının hâle gücü (0..255, varsayılan HALE)
     solma: bool, // kayıtta: yazı kırpmanın (c.clip) sağ kenarına doğru solarak biter
+    balon: bool, // kayıtta: büyük saat, `balonlar` çizer (parlak rakam görselleri + yansıma)
     olcek: f32, // kayıtta ek küçültme (gerçekçi tema, dar kutular): yazı kutusunda ortalı küçülür
 }
 
@@ -413,10 +414,10 @@ struct Cam { r: R, clip: Option<R>, kenar: u32, yaricap: f32, parlak: bool, golg
 
 /// Kayıtlı yazı: canvas koordinatında piksel kutusu (x, y büyük harf üstü, w genişlik) ve çizim ayarları.
 #[derive(Clone, PartialEq)]
-struct Yazi { s: String, x: i32, y: i32, w: i32, k: i32, top: u32, bot: u32, golge: Option<u32>, clip: Option<R>, hiza: u8, parilti: bool, kalin: bool, hale: u8, olcek: f32, solma: bool }
+struct Yazi { s: String, x: i32, y: i32, w: i32, k: i32, top: u32, bot: u32, golge: Option<u32>, clip: Option<R>, hiza: u8, parilti: bool, kalin: bool, hale: u8, olcek: f32, solma: bool, balon: bool }
 
 impl Text {
-    fn yeni(font: fontdue::Font) -> Text { Text { font, cache: HashMap::new(), golge: None, kayit: None, camlar: vec![], ortu: None, hiza: 0, parilti: false, kalin: false, hale: HALE, olcek: 1.0, solma: false } }
+    fn yeni(font: fontdue::Font) -> Text { Text { font, cache: HashMap::new(), golge: None, kayit: None, camlar: vec![], ortu: None, hiza: 0, parilti: false, kalin: false, hale: HALE, olcek: 1.0, solma: false, balon: false } }
     /// Cam panelin kenarı: kayıtta ekran çözünürlüğünde yuvarlak köşe + ince kenar (+ üst parlaklık), yoksa piksel çerçeve.
     fn cam(&mut self, c: &mut Canvas, r: R, kenar: u32, yaricap: f32, parlak: bool) {
         if self.kayit.is_some() { self.camlar.push(Cam { r, clip: c.clip, kenar, yaricap, parlak, golge_yalniz: false }) } else { c.frame(r, kenar) }
@@ -446,7 +447,7 @@ impl Text {
         if self.kayit.is_some() {
             let w = self.width(s, k);
             let golge = golge.or((k >= 2).then_some(0x50_000000));
-            let y_ = Yazi { s: s.to_string(), x, y, w, k, top, bot, golge, clip: c.clip, hiza: self.hiza, parilti: self.parilti, kalin: self.kalin, hale: self.hale, olcek: self.olcek, solma: self.solma };
+            let y_ = Yazi { s: s.to_string(), x, y, w, k, top, bot, golge, clip: c.clip, hiza: self.hiza, parilti: self.parilti, kalin: self.kalin, hale: self.hale, olcek: self.olcek, solma: self.solma, balon: self.balon };
             self.kayit.as_mut().unwrap().push(y_);
             return x + w;
         }
@@ -727,7 +728,7 @@ fn camlar(f: &mut Foto, c: &Canvas, l: &[Cam], dot: i32, r: [i32; 4], kay: (i32,
 /// ortu: camlar'daki gibi, ilk n yazı menü kutusunun içine basılmaz.
 fn yazilar(o: &mut [u32], ow: i32, oh: i32, y: &mut Yazici, l: &[Yazi], dot: i32, r: [i32; 4], kay: (i32, i32), ortu: Option<([i32; 4], usize)>) {
     let ekran = |x: i32, yy: i32| (x * dot - kay.0, yy * dot - kay.1);
-    for (n, t) in l.iter().enumerate() {
+    for (n, t) in l.iter().enumerate().filter(|(_, t)| !t.balon) {
         let (bx, by) = ekran(t.x, t.y);
         let (bw, bh) = (t.w * dot, 16 * t.k * dot);
         // kırpma: r ∩ clip ∩ ekran (gölge/parıltı kutudan biraz taşabilir, payı var)
@@ -1893,9 +1894,9 @@ fn draw(c: &mut Canvas, t: &mut Text, d: &Data, z: Option<&Saziye>, now: DateTim
     let y = r.y + (r.h - CAP * k) / 2;
     if gercek {
         // saniyesiz: tek yazı, tek boy (rakam rakam basınca sığdırma her rakamda ayrı ölçülüyordu, "1" büyük çıkıyordu)
-        t.parilti = true;
+        (t.parilti, t.balon) = (true, true); // parilti: değişim kutusunun payı yansımayı da kapsasın
         t.hizali(1, c, &time, x, y, k, 0xff7aa8, 0xff1e4e);
-        t.parilti = false;
+        (t.parilti, t.balon) = (false, false);
     } else {
     for ch in time.chars() {
         let cell = if ch == ':' { colw } else { dw } * k;
@@ -2561,6 +2562,7 @@ struct Foto {
     kay: f32,               // bulut kayması, kaynak px: rüzgâr hızıyla birikir (rüzgâr değişince sıçramaz)
     kay_ms: i64,            // kaymanın son güncellendiği an
     iz_t: f32,              // önceki karenin günlük saniyesi (iz tikleri)
+    rakam: Option<(i32, Vec<Sprite>, Vec<Sprite>)>, // büyük saat: (rakam boyu px, rakamlar, yansıma için 1/3 boyları), ilk çizimde
     su_ms: i64,             // son çizilen su fazı
     bugu8: u32,             // camın buğusu 0..191 (0 yok): `hazir`a gömülü; net piksel `netle` ile geri çıkar
     sisli: Vec<u32>,        // karis(buzlu, ton, 70): buğunun 1/BUZ ölçekli sisi (buğu yoksa boş)
@@ -2654,7 +2656,7 @@ impl Foto {
         gok_aralik.shrink_to_fit();
         let (su, su_kutu) = su_satirlari(w, h, k, ox, oy);
         Foto { su, su_kutu, w, h, k, anahtar: (255, 255, 255, false), hazir: vec![], buzlu: vec![], vurgu: vec![], vurgu_ms: 0, cam_onbellek: vec![], cikis: vec![0; (w * h) as usize], son_sn: 0, kutular, efekt, ox, oy, maske, arac: vec![], son_arac: vec![],
-               gok_aralik, kenar: vec![], taban: vec![], bulut: vec![], gok_sn: 0, canli: vec![], on: Maske::ac(ON_MASKE).expect("on_maske.bin"),
+               gok_aralik, kenar: vec![], taban: vec![], bulut: vec![], gok_sn: 0, canli: vec![], rakam: None, on: Maske::ac(ON_MASKE).expect("on_maske.bin"),
                sentez, kay: 0.0, kay_ms: 0, son_damla: HashMap::new(), bugu8: 0, sisli: vec![], su_ms: -1, iz_t: 0.0 }
     }
 
@@ -3347,6 +3349,109 @@ fn ucuslar(ms: i64) -> [Option<(usize, f32)>; 2] {
 }
 
 struct Sprite { w: i32, h: i32, renk: Vec<u32>, alfa: Vec<u8> }
+
+// ---------- büyük saat: parlak rakam görselleri ve deredeki yansıması ----------
+
+static RAKAM_JPG: &[u8] = include_bytes!("../assets/rakam.jpg"); // tools/rakam.py: "0123456789:" yan yana, üst yarı renk, alt yarı alfa
+const RAKAM_BOY: i32 = 400;
+const RAKAM_EN: [i32; 11] = [319, 186, 276, 279, 316, 279, 293, 273, 305, 296, 83];
+const RAKAM_OLCEK: f32 = 0.9;  // rakam boyu, yazı kutusunun büyük harf boyuna göre
+const RAKAM_KALK: f32 = 0.2;   // taban çizgisi yansımaya yer açmak için bu kadar yukarıda (aynı ölçü)
+const YANSIMA_BOY: f32 = 0.45; // yansımanın söndüğü uzaklık, rakam boyuna göre
+const YANSIMA: (f32, f32) = (0.04, 0.45); // yansımanın gücü: karada, suyun ortasında
+const KIYI: f32 = 90.0;        // ekran px: gücün kıyıda sudan karaya indiği bant
+
+/// Rakamları atlastan `h` boyunda açar; yanında yansımada kullanılan 1/3 boyları (küçük olduğu için zaten yumuşak).
+fn rakam_ac(h: i32) -> (Vec<Sprite>, Vec<Sprite>) {
+    let aw: i32 = RAKAM_EN.iter().sum();
+    let Some((raw, ..)) = jpeg_ac(RAKAM_JPG).filter(|r| (r.1, r.2, r.3) == (aw, 2 * RAKAM_BOY, 3)) else { return (vec![], vec![]) };
+    let o = RAKAM_BOY as f32 / h as f32;
+    let mut x0 = 0;
+    let buyuk: Vec<Sprite> = RAKAM_EN.iter().map(|&en| {
+        let w = (en as f32 / o).round() as i32;
+        let mut sp = Sprite { w, h, renk: Vec::with_capacity((w * h) as usize), alfa: Vec::with_capacity((w * h) as usize) };
+        for i in 0..w * h {
+            let (fx, fy) = ((((i % w) as f32 + 0.5) * o - 0.5).max(0.0), (((i / w) as f32 + 0.5) * o - 0.5).max(0.0));
+            let (ix, iy) = (fx as i32, fy as i32);
+            let (ax, ay) = (fx - ix as f32, fy - iy as f32);
+            let oku = |kat: i32, ch: i32| {
+                let p = |dx: i32, dy: i32| raw[((((iy + dy).min(RAKAM_BOY - 1) + kat) * aw + x0 + (ix + dx).min(en - 1)) * 3 + ch) as usize] as f32;
+                (p(0, 0) * (1.0 - ax) + p(1, 0) * ax) * (1.0 - ay) + (p(0, 1) * (1.0 - ax) + p(1, 1) * ax) * ay
+            };
+            sp.renk.push((oku(0, 0).round() as u32) << 16 | (oku(0, 1).round() as u32) << 8 | oku(0, 2).round() as u32);
+            // JPEG alfa gürültüsü uçlarda kesilir
+            sp.alfa.push(match oku(RAKAM_BOY, 0) as u8 { 0..=11 => 0, 244.. => 255, a => a });
+        }
+        x0 += en;
+        sp
+    }).collect();
+    let kucuk = buyuk.iter().map(|b| {
+        let (w, h) = (b.w / 3, b.h / 3);
+        let ort = |i: i32, al: &dyn Fn(usize) -> u32| (0..9).map(|j| al(((i / w * 3 + j / 3) * b.w + i % w * 3 + j % 3) as usize)).sum::<u32>() / 9;
+        Sprite { w, h, alfa: (0..w * h).map(|i| ort(i, &|j| b.alfa[j] as u32) as u8).collect(),
+            renk: (0..w * h).map(|i| [16, 8, 0].iter().map(|s| ort(i, &|j| b.renk[j] >> s & 255) << s).sum()).collect() }
+    }).collect();
+    (buyuk, kucuk)
+}
+
+/// Büyük saat (Yazi::balon): eşit aralıklı rakamlar, altında suda belirgin karada sönen, derenin dalgasıyla kıpırdayan yansıma.
+fn balonlar(f: &mut Foto, l: &[Yazi], dot: i32, r: [i32; 4], kay: (i32, i32), gece: f32, su_t: Option<f32>, ortu: Option<([i32; 4], usize)>) {
+    for (n, t) in l.iter().enumerate().filter(|(_, t)| t.balon) {
+        let (bx, by, bw, cap) = (t.x * dot - kay.0, t.y * dot - kay.1, (t.w * dot) as f32, (CAP * t.k * dot) as f32);
+        let idx: Vec<usize> = t.s.chars().filter_map(|c| "0123456789:".find(c)).collect();
+        // yerleşim rakam boyu cinsinden: her rakam en geniş rakam (0) kadar yer tutar, saat değişince kaymaz
+        let en = |i: usize| if i == 10 { (RAKAM_EN[10] + 51) as f32 } else { (RAKAM_EN[0] + 27) as f32 } / RAKAM_BOY as f32;
+        let top: f32 = idx.iter().map(|&i| en(i)).sum();
+        let h = ((cap * RAKAM_OLCEK).min(bw / top) as i32).max(3);
+        let taban = by + (cap * (1.0 - RAKAM_KALK)) as i32;
+        let boy = h as f32 * YANSIMA_BOY;
+        let k = [r[0].max(0), r[1].max(taban - h), r[2].min(f.w), r[3].min(f.h).min(taban + boy as i32)];
+        if k[0] >= k[2] || k[1] >= k[3] { continue; }
+        if f.rakam.as_ref().is_none_or(|b| b.0 != h) { let (b, c) = rakam_ac(h); f.rakam = Some((h, b, c)); bellek_birak(); }
+        let Some((_, buyuk, kucuk)) = &f.rakam else { continue };
+        let isik = 256 - (gece * 26.0) as u32; // gece biraz kısık
+        let mut pen = bx as f32 + (bw - top * h as f32) / 2.0;
+        for &i in &idx {
+            let (Some(b), Some(kc)) = (buyuk.get(i), kucuk.get(i)) else { break };
+            let gx = (pen + (en(i) * h as f32 - b.w as f32) / 2.0).round() as i32;
+            pen += en(i) * h as f32;
+            for q in disla([k[0].max(gx - 12), k[1], k[2].min(gx + b.w + 12), k[3]], ortu.filter(|o| n < o.1).map(|o| o.0)) {
+                for y in q[1]..q[3].min(taban) {
+                    for x in q[0].max(gx)..q[2].min(gx + b.w) {
+                        let j = ((y - taban + h) * b.w + x - gx) as usize;
+                        if b.alfa[j] > 0 { let o = &mut f.cikis[(y * f.w + x) as usize]; *o = karis(*o, carp(b.renk[j], isik), b.alfa[j] as u32); }
+                    }
+                }
+                for y in q[1].max(taban)..q[3] {
+                    let d = (y - taban) as f32;
+                    let sol = (1.0 - d / boy).max(0.0).powf(1.3) * 256.0;
+                    let (a, z) = f.su.get(y as usize).copied().unwrap_or((0, 0));
+                    let dalga = su_t.map_or(0, |t| su_dalga(y, f.k, f.oy, t).0) as f32;
+                    // su perspektifle basık: yansıma dikeyde biraz sıkışır
+                    let fy = (h as f32 * 0.975 - d * 1.25) / 3.0 - 0.5; // glif hücresinin alt boşluğu atlanır
+                    let iy = fy.floor() as i32;
+                    if iy < 0 || iy + 1 >= kc.h { continue; }
+                    let ay = ((fy - iy as f32) * 16.0) as u32;
+                    for x in q[0]..q[2] {
+                        let su = if a < z { (((x - a).min(z - x)) as f32 / KIYI + 0.5).clamp(0.0, 1.0) } else { 0.0 };
+                        let su = su * su * (3.0 - 2.0 * su);
+                        let fx = ((x - gx) as f32 + 0.5 + dalga * su) / 3.0 - 0.5;
+                        let ix = fx.floor() as i32;
+                        if ix < 0 || ix + 1 >= kc.w { continue; }
+                        let ax = ((fx - ix as f32) * 16.0) as u32;
+                        let j = (iy * kc.w + ix) as usize;
+                        let orta = |v: &dyn Fn(usize) -> u32| ((v(j) * (16 - ax) + v(j + 1) * ax) * (16 - ay) + (v(j + kc.w as usize) * (16 - ax) + v(j + kc.w as usize + 1) * ax) * ay) >> 8;
+                        let al = (orta(&|j| kc.alfa[j] as u32) as f32 * (YANSIMA.0 + (YANSIMA.1 - YANSIMA.0) * su) * sol) as u32 >> 8;
+                        if al == 0 { continue; }
+                        let c = [16, 8, 0].iter().map(|s| orta(&|j| kc.renk[j] >> s & 255) << s).sum();
+                        let o = &mut f.cikis[(y * f.w + x) as usize];
+                        *o = karis(*o, carp(c, isik), al);
+                    }
+                }
+            }
+        }
+    }
+}
 
 /// arac_*.rgba: art arda (u16le w, u16le h, w*h RGBA).
 fn sprite_ac(b: &[u8]) -> Vec<(i32, i32, &[u8])> {
@@ -4054,6 +4159,7 @@ impl App {
             asama_ekle(0, t1 - t0); asama_ekle(1, t2 - t1); asama_ekle(2, t2.elapsed());
             let ortu = self.text.ortu.map(|(m, ny, nc)| ([m.x * dot - kay.0, m.y * dot - kay.1, (m.x + m.w) * dot - kay.0, (m.y + m.h) * dot - kay.1], ny, nc));
             camlar(f, &self.canvas, &self.text.camlar, dot, r, kay, ortu.map(|o| (o.0, o.2)));
+            if let Some(l) = &self.text.kayit { balonlar(f, l, dot, r, kay, gece, su_t, ortu.map(|o| (o.0, o.1))); }
             if let (Some(y), Some(l)) = (&mut self.yazici, &self.text.kayit) { yazilar(&mut f.cikis, sw, sh, y, l, dot, r, kay, ortu.map(|o| (o.0, o.1))); }
         }
         f.son_arac = simdi;
@@ -4443,6 +4549,17 @@ mod tests {
         // rasterlemeden ölçülen genişlik çizilen glifinkiyle aynı
         let mut y = Yazici::yukle(&fontdue::Font::from_bytes(include_bytes!("../Pixellari.ttf") as &[u8], Default::default()).unwrap());
         for agir in [false, true] { y.agir = agir; for px in [9, 31, 57, 240] { for ch in "0189:%°İğŞ aW\u{e178}".chars() { let e = y.en(ch, px); assert_eq!(e, y.glyph(ch, px).0.advance_width); } } }
+    }
+
+    #[test]
+    fn rakamlar() {
+        // atlas RAKAM_EN ile uyumlu: 11 glif, hepsi dolu, kenar sütunları boş (komşu glif taşmıyor)
+        let (b, k) = rakam_ac(200);
+        assert_eq!((b.len(), k.len()), (11, 11));
+        for (i, s) in b.iter().enumerate() {
+            assert!(s.alfa.iter().filter(|a| **a == 255).count() > 1000, "{i}");
+            assert!((0..s.h).all(|y| s.alfa[(y * s.w) as usize] < 128 && s.alfa[((y + 1) * s.w - 1) as usize] < 128), "{i}");
+        }
     }
 
     #[test]
