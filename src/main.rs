@@ -2832,16 +2832,12 @@ fn cam_stil() -> u8 {
 }
 
 /// Fotonun (x, y) noktasındaki bilineer örneği, kanallar 0..255.
-fn foto_ornek(foto: &[u32], w: i32, h: i32, x: f32, y: f32) -> [f32; 3] {
+fn foto_kanal(foto: &[u32], w: i32, h: i32, x: f32, y: f32, s: u32) -> f32 {
     let (fx, fy) = ((x - 0.5).clamp(0.0, (w - 1) as f32), (y - 0.5).clamp(0.0, (h - 1) as f32));
     let (x0, y0) = (fx as i32, fy as i32);
     let (x1, y1, tx, ty) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1), fx - x0 as f32, fy - y0 as f32);
-    let mut c = [0.0f32; 3];
-    for (xx, yy, k) in [(x0, y0, (1.0 - tx) * (1.0 - ty)), (x1, y0, tx * (1.0 - ty)), (x0, y1, (1.0 - tx) * ty), (x1, y1, tx * ty)] {
-        let p = foto[(yy * w + xx) as usize];
-        for (i, s) in [16, 8, 0].into_iter().enumerate() { c[i] += (p >> s & 255) as f32 * k; }
-    }
-    c
+    let p = |xx: i32, yy: i32| (foto[(yy * w + xx) as usize] >> s & 255) as f32;
+    p(x0, y0) * ((1.0 - tx) * (1.0 - ty)) + p(x1, y0) * (tx * (1.0 - ty)) + p(x0, y1) * ((1.0 - tx) * ty) + p(x1, y1) * (tx * ty)
 }
 
 const AMIR_BUK: f32 = 0.2;   // kırılma (refraction/100); shader varsayılanı 1, bizde köşeye uzak görüntü katlanmasın diye düşük
@@ -2881,7 +2877,9 @@ fn cam_supur(onbellek: &mut Vec<([i32; 4], Vec<u32>, bool)>, ekranda: &[(i32, i3
 
 /// amirmushich.com liquid glass: WebGL2 fragment shader'ının CPU karşılığı (buzsuz, blur 0), kartın tamamı.
 /// Kırılma, tül ve parlama yalnız kart boyuna bağlı: boyut başına bir kez hesaplanır, kayan kartta her kare yalnız foto örneklenir.
-fn amir_kutu(foto: &[u32], w: i32, h: i32, e: (i32, i32, i32, i32, f32), buk: f32) -> Vec<u32> {
+/// `gor`: kartın görünen sütunları (ekran x aralığı), dışı hesaplanmaz (0 kalır). Büyük kartta satırlar çekirdeklere bölünür:
+/// kayan kart her karede yeniden hesaplanıyor, tek çekirdekte kare ~100 ms sürüyordu.
+fn amir_kutu(foto: &[u32], w: i32, h: i32, e: (i32, i32, i32, i32, f32), buk: f32, gor: (i32, i32)) -> Vec<u32> {
     let (kw, kh) = (e.2 - e.0, e.3 - e.1);
     let key = (kw, kh, e.4.to_bits());
     let harita = HARITA.with(|h| {
@@ -2892,8 +2890,12 @@ fn amir_kutu(foto: &[u32], w: i32, h: i32, e: (i32, i32, i32, i32, f32), buk: f3
         h.push((key, m.clone(), Instant::now()));
         m
     });
-    (0..(kw * kh) as usize).map(|i| {
-        let g = harita_oku(&harita, (kw * kh) as usize, i);
+    let (harita, n) = (&harita[..], (kw * kh).max(0) as usize);
+    let (g0, g1) = ((gor.0 - e.0).clamp(0, kw) as usize, (gor.1 - e.0).clamp(0, kw) as usize);
+    let mut cikis = vec![0u32; n];
+    if g0 >= g1 || n == 0 { return cikis; }
+    let piksel = |i: usize| {
+        let g = harita_oku(harita, n, i);
         let (x, y) = ((e.0 + i as i32 % kw) as f32 + 0.5, (e.1 + i as i32 / kw) as f32 + 0.5);
         let (ox, oy) = (g[0] * buk, g[1] * buk);
         let (sx, sy) = (x + ox, y + oy);
@@ -2902,7 +2904,7 @@ fn amir_kutu(foto: &[u32], w: i32, h: i32, e: (i32, i32, i32, i32, f32), buk: f3
             let p = foto[((y as i32).clamp(0, h - 1) * w + (x as i32).clamp(0, w - 1)) as usize];
             [(p >> 16 & 255) as f32, (p >> 8 & 255) as f32, (p & 255) as f32]
         } else {
-            [foto_ornek(foto, w, h, sx + kx, sy + ky)[0], foto_ornek(foto, w, h, sx, sy)[1], foto_ornek(foto, w, h, sx - kx, sy - ky)[2]]
+            [foto_kanal(foto, w, h, sx + kx, sy + ky, 16), foto_kanal(foto, w, h, sx, sy, 8), foto_kanal(foto, w, h, sx - kx, sy - ky, 0)]
         };
         let mut out = 0;
         for (k, t) in [0.91f32, 0.94, 1.0].into_iter().enumerate() {
@@ -2910,7 +2912,21 @@ fn amir_kutu(foto: &[u32], w: i32, h: i32, e: (i32, i32, i32, i32, f32), buk: f3
             out = out << 8 | (v + (255.0 - v) * g[4]).round().clamp(0.0, 255.0) as u32;
         }
         out
-    }).collect()
+    };
+    let satirlar = |y0: usize, parca: &mut [u32]| for (y, s) in parca.chunks_mut(kw as usize).enumerate() {
+        for x in g0..g1 { s[x] = piksel((y0 + y) * kw as usize + x); }
+    };
+    let is = if n < 100_000 { 1 } else { thread::available_parallelism().map_or(1, |c| c.get()) };
+    if is == 1 { satirlar(0, &mut cikis); } else {
+        // 16 satırlık parçalar ortak sıradan alınır: yavaş (E) çekirdek diğerlerini bekletmez
+        let sira = Mutex::new(cikis.chunks_mut(16 * kw as usize).enumerate());
+        let calis = || loop {
+            let Some((j, parca)) = sira.lock().unwrap().next() else { break };
+            satirlar(j * 16, parca);
+        };
+        thread::scope(|sc| { for _ in 1..is { sc.spawn(calis); } calis(); });
+    }
+    cikis
 }
 
 /// Kart içindeki (x, y) pikselinin geometrisi: [kırılma x, kırılma y (kırılma 1 için, doğrusal), tül, koyulaşma çarpanı, parlama].
@@ -3800,6 +3816,7 @@ fn birlestir(f: &mut Foto, c: &Canvas, dot: i32, r: [i32; 4], kay: (i32, i32), s
     let cnokta = |x: i32, y: i32| c.px[cindeks(x, y)];
     // bulanık arka plan f'den ödünç alınmaz (f.cikis yazılırken), dönüşte geri konur
     let bz = std::mem::take(&mut f.buzlu);
+    let kutular: Vec<_> = camlar.iter().rev().filter(|cm| !cm.golge_yalniz).map(|cm| (cm.clip, cam_ekran(cm, dot, kay))).collect();
     let mut cc = std::mem::take(&mut f.cam_onbellek);
     let vurgu = f.vurgu.clone();
     let (fw, fh) = (f.w, f.h);
@@ -3831,8 +3848,9 @@ fn birlestir(f: &mut Foto, c: &Canvas, dot: i32, r: [i32; 4], kay: (i32, i32), s
                 0 => o[a..b].fill(p),
                 _ if buzda => {
                     // üstteki (son çizilen) cam bu noktayı kapsıyorsa onun kırılmasıyla, yoksa bulanıkla
-                    let ust = camlar.iter().rev().filter(|cm| !cm.golge_yalniz).map(|cm| (cm.clip.is_some(), cam_ekran(cm, dot, kay))).find(|(_, e)| (a as i32) >= e.0 && (a as i32) < e.2 && y >= e.1 && y < e.3);
-                    if let Some((kayan, e)) = ust {
+                    let ust = kutular.iter().copied().find(|(_, e)| (a as i32) >= e.0 && (a as i32) < e.2 && y >= e.1 && y < e.3);
+                    if let Some((clip, e)) = ust {
+                        let kayan = clip.is_some();
                         // kartın arka planı bir kez hesaplanır, foto değişene kadar önbellekten
                         let key = [e.0, e.1, e.2, e.3];
                         let i = match cc.iter().position(|c| c.0 == key) {
@@ -3841,7 +3859,7 @@ fn birlestir(f: &mut Foto, c: &Canvas, dot: i32, r: [i32; 4], kay: (i32, i32), s
                                 // kayan (kırpılmış) kart kayarken her karede yeni kutu: kayanlardan en çok 8'i kalır, en eskisi gider
                                 if kayan && cc.iter().filter(|c| c.2).count() >= 8 { if let Some(j) = cc.iter().position(|c| c.2) { cc.remove(j); } }
                                 if cc.len() >= 32 { cc.remove(0); }
-                                let buf = if cam_stil() == 1 { amir_kutu(foto_tam, fw, fh, e, vurgu.iter().find(|v| v.0 == key).map_or(AMIR_BUK, |v| v.2)) } else { (e.1..e.3).flat_map(|yy| (e.0..e.2).map(move |xx| (xx, yy))).map(|(xx, yy)| sivi_cam(foto_tam, &bz, fw, fh, e, xx, yy)).collect() };
+                                let buf = if cam_stil() == 1 { amir_kutu(foto_tam, fw, fh, e, vurgu.iter().find(|v| v.0 == key).map_or(AMIR_BUK, |v| v.2), clip.map_or((e.0, e.2), |q| (q.x * dot - kay.0, (q.x + q.w) * dot - kay.0))) } else { (e.1..e.3).flat_map(|yy| (e.0..e.2).map(move |xx| (xx, yy))).map(|(xx, yy)| sivi_cam(foto_tam, &bz, fw, fh, e, xx, yy)).collect() };
                                 cc.push((key, buf, kayan));
                                 cc.len() - 1
                             }
@@ -4043,6 +4061,8 @@ impl App {
         let mut rs: Vec<[i32; 4]> = vec![];
         // önceki kareyle fark: canvas satır bantları, değişen yazılar ve camlar (gölge/hâle paylı)
         let ekran_pay = |k: R, p: i32| [((k.x - p) * dot - kay.0).max(0), ((k.y - p) * dot - kay.1).max(0), ((k.x + k.w + p) * dot - kay.0).min(sw), ((k.y + k.h + p) * dot - kay.1).min(sh)];
+        // kırpılmış yazı/cam yalnız kırpma kutusunun içine çizilir: kayan kartın dışarıda kalanı komşuları kirletmesin
+        let kirp = |r: [i32; 4], q: Option<R>| q.map_or(r, |q| { let q = ekran_pay(q, 0); [r[0].max(q[0]), r[1].max(q[1]), r[2].min(q[2]), r[3].min(q[3])] });
         let yazi_kutu = |t: &Yazi| (R { x: t.x, y: t.y, w: t.w, h: 16 * t.k }, if t.parilti { 2 + 3 * t.k } else { 2 + t.k });
         let bos = vec![];
         let (yazilar_simdi, camlar_simdi) = (self.text.kayit.as_ref().unwrap_or(&bos), &self.text.camlar);
@@ -4064,10 +4084,10 @@ impl App {
                 }
                 if let Some(o) = bant { rs.push(ekran_pay(R { x: o[0], y: o[1], w: o[2] - o[0], h: o[3] - o[1] }, 1)); }
                 for (yeni, eski) in [(yazilar_simdi, ys), (ys, yazilar_simdi)] {
-                    for t in yeni.iter().filter(|t| !eski.contains(t)) { let (k, p) = yazi_kutu(t); rs.push(ekran_pay(k, p)); }
+                    for t in yeni.iter().filter(|t| !eski.contains(t)) { let (k, p) = yazi_kutu(t); rs.push(kirp(ekran_pay(k, p), t.clip)); }
                 }
                 for (yeni, eski) in [(camlar_simdi, cs), (cs, camlar_simdi)] {
-                    for c in yeni.iter().filter(|c| !eski.contains(c)) { rs.push(ekran_pay(c.r, 6)); }
+                    for c in yeni.iter().filter(|c| !eski.contains(c)) { rs.push(kirp(ekran_pay(c.r, 6), c.clip)); }
                 }
             }
             _ => tam = true,
@@ -4129,6 +4149,7 @@ impl App {
         }
         // kesişen alanlar, çevreleyen kutu iki alanın toplamından büyük değilse birleşir (zincirleme büyüyüp ekranı kaplamasın;
         // kalan örtüşme iki kez çizilir, sonuç aynı)
+        rs.retain(|r| r[0] < r[2] && r[1] < r[3]);
         let alan = |r: [i32; 4]| ((r[2] - r[0]).max(0) as i64) * ((r[3] - r[1]).max(0) as i64);
         let mut i = 0;
         while i < rs.len() {
@@ -4541,6 +4562,21 @@ mod tests {
         for (kw, kh, r) in [(180, 114, 27.0), (181, 115, 27.0), (120, 40, 20.0), (300, 201, 18.0)] {
             let (h, n) = (amir_harita(kw, kh, r), (kw * kh) as usize);
             for i in 0..n { assert_eq!(harita_oku(&h, n, i), amir_geo(kw, kh, r, i as i32 % kw, i as i32 / kw), "{kw}x{kh} {i}"); }
+        }
+    }
+
+    #[test]
+    fn amir_kutu_parcali() {
+        // çok çekirdekli ve yalnız görünen sütunlar: her piksel tek satırlık (tek çekirdek, küçük) hesapla aynı kurala uyar
+        let (w, h) = (640, 420);
+        let foto: Vec<u32> = (0..(w * h) as u32).map(|i| hash(i) & 0xffffff).collect();
+        let e = (20, 10, 520, 400, 27.0);
+        let tam = amir_kutu(&foto, w, h, e, 0.2, (e.0, e.2));
+        let yari = amir_kutu(&foto, w, h, e, 0.2, (200, 330));
+        assert!(tam.iter().all(|&p| p != 0));
+        for (i, (&a, &b)) in tam.iter().zip(&yari).enumerate() {
+            let x = e.0 + i as i32 % (e.2 - e.0);
+            assert_eq!(b, if (200..330).contains(&x) { a } else { 0 }, "{i}");
         }
     }
 
