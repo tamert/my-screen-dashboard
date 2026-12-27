@@ -22,12 +22,22 @@ Mübarek gecelerde ve Perşembe akşamları minare kandili yanar: minarenin göv
 
 ![Yağmurlu mübarek gece](ekran/mubarek_gece.jpg)
 
+## Saat kadranları
+
+`K` kadranı değiştirir: parlak, siber neon, nixie tüp, kristal, neon çubuk, holografik cam, LED nokta. Gece saatin tamamı zemine yansır, gündüz yansıma yalnız suda görünür (sağ altta).
+
+![Kadranlar](ekran/kadranlar.jpg)
+
+`L` rengi değiştirir: kadranın kendi rengi, nane, kehribar, gök mavisi, lila.
+
+![Renk tonları](ekran/tonlar.jpg)
+
 ## Panoda neler var
 
 - Namaz vakitleri, sıradaki vakte kalan süre, Ramazan'da iftar ve sahur sayacı ([Aladhan](https://aladhan.com/prayer-times-api), Diyanet yöntemi)
 - Anlık hava, günlük en düşük ve en yüksek sıcaklık, saatlik sıcaklık grafiği ([Open-Meteo](https://open-meteo.com))
 - Altın, dolar ve euro ([Truncgil Finans](https://finans.truncgil.com))
-- Büyük saat (gerçekçi tema): parlak rakam görselleri, altında derenin dalgasıyla kıpırdayan yansıma (`assets/rakam.jpg`, `tools/rakam.py` üretir)
+- Büyük saat (gerçekçi tema): `K` ile değişen yedi kadran (parlak, siber neon, nixie tüp, kristal, neon çubuk, holografik cam, LED nokta), altında yansıma: suda dalgayla kıpırdar, karada yalnız gece görünür (`assets/rakam.jpg` ve `assets/kadran_*.jpg`, `tools/rakam.py` ve `tools/kadran.py` üretir)
 - Claude kotası (gerçekçi tema): 5 saatlik ve haftalık kullanım yüzdesi, sıfırlanma saati
 - Dönüşümlü kartlar: dünkü commit sayısı, Loki hata özeti, ClickUp'ta biten ve açık işler
 - Şaziye köşesi: masaüstü asistanının ruh hali ve 64x64 piksel çizimi
@@ -51,6 +61,8 @@ Betik release derler, `~/Applications/Dashboard.app` paketini kurar ve oturum a�
 | Tuş | İş |
 |---|---|
 | `T` | Piksel ve gerçekçi tema arasında geçiş |
+| `K` | Saat kadranını değiştirir (gerçekçi tema), seçim hatırlanır |
+| `L` | Saatin rengini değiştirir: kendi rengi, nane, kehribar, gök mavisi, lila (gerçekçi tema), seçim hatırlanır |
 | `M` | Tema menüsü |
 | `Esc` | Menüyü kapatır, menü kapalıyken uygulamadan çıkar |
 

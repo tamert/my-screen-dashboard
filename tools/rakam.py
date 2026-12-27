@@ -1,6 +1,6 @@
 """Büyük saatin parlak rakamları: siyah fonlu "0123456789:" görselinden assets/rakam.jpg atlası (üst yarı renk, alt yarı alfa).
 
-Kullanım: python3 tools/rakam.py <gorsel>   (Pillow + numpy). Basılan genişlikler src/main.rs `RAKAM_EN`e yazılır.
+Kullanım: python3 tools/rakam.py <gorsel>   (Pillow + numpy). Basılan genişlikler src/main.rs `KADRANLAR`ın ilk satırına (`en`) yazılır.
 Kenardaki fonla karışmış pikseller atılır, renk içeriden dışa taşınır: her zeminde kontursuz durur.
 """
 import sys

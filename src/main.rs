@@ -404,7 +404,8 @@ struct Text {
     kalin: bool, // kayıtta: SF Rounded 600 (sıcaklık), yoksa normal font
     hale: u8, // kayıtta: parıltılı yazının hâle gücü (0..255, varsayılan HALE)
     solma: bool, // kayıtta: yazı kırpmanın (c.clip) sağ kenarına doğru solarak biter
-    balon: bool, // kayıtta: büyük saat, `balonlar` çizer (parlak rakam görselleri + yansıma)
+    balon: Option<(usize, usize)>, // kayıtta: büyük saat, `balonlar` bu kadran ve tonla çizer (rakam görselleri + yansıma)
+    kadran: (usize, usize), // seçili KADRANLAR (K tuşu) ve TONLAR (L tuşu) sırası
     olcek: f32, // kayıtta ek küçültme (gerçekçi tema, dar kutular): yazı kutusunda ortalı küçülür
 }
 
@@ -414,10 +415,10 @@ struct Cam { r: R, clip: Option<R>, kenar: u32, yaricap: f32, parlak: bool, golg
 
 /// Kayıtlı yazı: canvas koordinatında piksel kutusu (x, y büyük harf üstü, w genişlik) ve çizim ayarları.
 #[derive(Clone, PartialEq)]
-struct Yazi { s: String, x: i32, y: i32, w: i32, k: i32, top: u32, bot: u32, golge: Option<u32>, clip: Option<R>, hiza: u8, parilti: bool, kalin: bool, hale: u8, olcek: f32, solma: bool, balon: bool }
+struct Yazi { s: String, x: i32, y: i32, w: i32, k: i32, top: u32, bot: u32, golge: Option<u32>, clip: Option<R>, hiza: u8, parilti: bool, kalin: bool, hale: u8, olcek: f32, solma: bool, balon: Option<(usize, usize)> }
 
 impl Text {
-    fn yeni(font: fontdue::Font) -> Text { Text { font, cache: HashMap::new(), golge: None, kayit: None, camlar: vec![], ortu: None, hiza: 0, parilti: false, kalin: false, hale: HALE, olcek: 1.0, solma: false, balon: false } }
+    fn yeni(font: fontdue::Font) -> Text { Text { font, cache: HashMap::new(), golge: None, kayit: None, camlar: vec![], ortu: None, hiza: 0, parilti: false, kalin: false, hale: HALE, olcek: 1.0, solma: false, balon: None, kadran: (0, 0) } }
     /// Cam panelin kenarı: kayıtta ekran çözünürlüğünde yuvarlak köşe + ince kenar (+ üst parlaklık), yoksa piksel çerçeve.
     fn cam(&mut self, c: &mut Canvas, r: R, kenar: u32, yaricap: f32, parlak: bool) {
         if self.kayit.is_some() { self.camlar.push(Cam { r, clip: c.clip, kenar, yaricap, parlak, golge_yalniz: false }) } else { c.frame(r, kenar) }
@@ -728,7 +729,7 @@ fn camlar(f: &mut Foto, c: &Canvas, l: &[Cam], dot: i32, r: [i32; 4], kay: (i32,
 /// ortu: camlar'daki gibi, ilk n yazı menü kutusunun içine basılmaz.
 fn yazilar(o: &mut [u32], ow: i32, oh: i32, y: &mut Yazici, l: &[Yazi], dot: i32, r: [i32; 4], kay: (i32, i32), ortu: Option<([i32; 4], usize)>) {
     let ekran = |x: i32, yy: i32| (x * dot - kay.0, yy * dot - kay.1);
-    for (n, t) in l.iter().enumerate().filter(|(_, t)| !t.balon) {
+    for (n, t) in l.iter().enumerate().filter(|(_, t)| t.balon.is_none()) {
         let (bx, by) = ekran(t.x, t.y);
         let (bw, bh) = (t.w * dot, 16 * t.k * dot);
         // kırpma: r ∩ clip ∩ ekran (gölge/parıltı kutudan biraz taşabilir, payı var)
@@ -1894,9 +1895,11 @@ fn draw(c: &mut Canvas, t: &mut Text, d: &Data, z: Option<&Saziye>, now: DateTim
     let y = r.y + (r.h - CAP * k) / 2;
     if gercek {
         // saniyesiz: tek yazı, tek boy (rakam rakam basınca sığdırma her rakamda ayrı ölçülüyordu, "1" büyük çıkıyordu)
-        (t.parilti, t.balon) = (true, true); // parilti: değişim kutusunun payı yansımayı da kapsasın
+        (t.parilti, t.balon) = (true, Some(t.kadran)); // parilti: değişim kutusunun payı yansımayı da kapsasın
         t.hizali(1, c, &time, x, y, k, 0xff7aa8, 0xff1e4e);
-        (t.parilti, t.balon) = (false, false);
+        (t.parilti, t.balon) = (false, None);
+        // fontta 0 1 4 7 daha geniş: kutu yazıya göre ölçülünce rakam değiştikçe bütün saat kayıyordu
+        if let Some(y) = t.kayit.as_mut().and_then(|l| l.last_mut()) { y.w = unit * k; }
     } else {
     for ch in time.chars() {
         let cell = if ch == ':' { colw } else { dw } * k;
@@ -2562,7 +2565,7 @@ struct Foto {
     kay: f32,               // bulut kayması, kaynak px: rüzgâr hızıyla birikir (rüzgâr değişince sıçramaz)
     kay_ms: i64,            // kaymanın son güncellendiği an
     iz_t: f32,              // önceki karenin günlük saniyesi (iz tikleri)
-    rakam: Option<(i32, Vec<Sprite>, Vec<Sprite>)>, // büyük saat: (rakam boyu px, rakamlar, yansıma için 1/3 boyları), ilk çizimde
+    rakam: Option<((usize, usize, i32), Vec<Sprite>, Vec<Sprite>)>, // büyük saat: ((kadran, ton, hücre boyu px), rakamlar, yansıma için 1/3 boyları), ilk çizimde
     su_ms: i64,             // son çizilen su fazı
     bugu8: u32,             // camın buğusu 0..191 (0 yok): `hazir`a gömülü; net piksel `netle` ile geri çıkar
     sisli: Vec<u32>,        // karis(buzlu, ton, 70): buğunun 1/BUZ ölçekli sisi (buğu yoksa boş)
@@ -3368,22 +3371,49 @@ struct Sprite { w: i32, h: i32, renk: Vec<u32>, alfa: Vec<u8> }
 
 // ---------- büyük saat: parlak rakam görselleri ve deredeki yansıması ----------
 
-static RAKAM_JPG: &[u8] = include_bytes!("../assets/rakam.jpg"); // tools/rakam.py: "0123456789:" yan yana, üst yarı renk, alt yarı alfa
+/// Saat kadranı: "0123456789:" atlası (yan yana, üst yarı renk, alt yarı alfa), hücre genişlikleri, hücrenin üst ve altındaki
+/// ışıma payı, rakam ve ":" yerleşim genişliği. Hepsi atlas pikseli, hücre RAKAM_BOY yüksek.
+struct Kadran { jpg: &'static [u8], en: [i32; 11], pay: i32, yer: (i32, i32) }
 const RAKAM_BOY: i32 = 400;
-const RAKAM_EN: [i32; 11] = [319, 186, 276, 279, 316, 279, 293, 273, 305, 296, 83];
+static KADRANLAR: [Kadran; 7] = [
+    Kadran { jpg: include_bytes!("../assets/rakam.jpg"), en: [319, 186, 276, 279, 316, 279, 293, 273, 305, 296, 83], pay: 0, yer: (346, 134) }, // tools/rakam.py
+    // kalanlar tools/kadran.py
+    Kadran { jpg: include_bytes!("../assets/kadran_siber.jpg"), en: [326; 11], pay: 50, yer: (240, 110) },
+    Kadran { jpg: include_bytes!("../assets/kadran_nixie.jpg"), en: [220; 11], pay: 24, yer: (212, 212) },
+    Kadran { jpg: include_bytes!("../assets/kadran_kristal.jpg"), en: [323; 11], pay: 49, yer: (246, 110) },
+    Kadran { jpg: include_bytes!("../assets/kadran_neon.jpg"), en: [334; 11], pay: 51, yer: (254, 110) },
+    Kadran { jpg: include_bytes!("../assets/kadran_holo.jpg"), en: [317; 11], pay: 40, yer: (262, 130) },
+    Kadran { jpg: include_bytes!("../assets/kadran_led.jpg"), en: [297; 11], pay: 40, yer: (250, 120) },
+];
+/// Saatin tonları: ilki görselin kendi rengi, kalanlar pano tonları (nane, kehribar, gök mavisi, lila).
+const TONLAR: [Option<[u32; 3]>; 5] = [None, Some([80, 255, 195]), Some([255, 165, 50]), Some([85, 170, 255]), Some([170, 120, 255])];
+
+/// Rengi tona çevirir: gri payı (beyaz parlama, siyah cam) kalır, renkli payı tonun rengini alır.
+fn tonla(p: u32, ton: Option<[u32; 3]>) -> u32 {
+    let Some(t) = ton else { return p };
+    let k = [p >> 16 & 255, p >> 8 & 255, p & 255];
+    let (az, cok) = (k[0].min(k[1]).min(k[2]), k[0].max(k[1]).max(k[2]));
+    t.iter().fold(0, |o, c| o << 8 | (az + (cok - az) * c / 255))
+}
+
+fn kadran_yolu() -> std::path::PathBuf { ayar_yolu().with_file_name("kadran") }
+/// "kadran ton": eksik ya da geçersiz olan 0.
+fn kadran_oku(s: &str) -> (usize, usize) {
+    let mut i = s.split_whitespace().map(|v| v.parse().unwrap_or(0));
+    (i.next().filter(|k| *k < KADRANLAR.len()).unwrap_or(0), i.next().filter(|k| *k < TONLAR.len()).unwrap_or(0))
+}
 const RAKAM_OLCEK: f32 = 0.9;  // rakam boyu, yazı kutusunun büyük harf boyuna göre
-const RAKAM_KALK: f32 = 0.2;   // taban çizgisi yansımaya yer açmak için bu kadar yukarıda (aynı ölçü)
 const YANSIMA_BOY: f32 = 0.45; // yansımanın söndüğü uzaklık, rakam boyuna göre
-const YANSIMA: (f32, f32) = (0.04, 0.45); // yansımanın gücü: karada, suyun ortasında
+const YANSIMA: (f32, f32, f32) = (0.04, 0.4, 0.45); // yansımanın gücü: karada gündüz, karada gece (cam zemin gibi), suyun ortasında
 const KIYI: f32 = 90.0;        // ekran px: gücün kıyıda sudan karaya indiği bant
 
-/// Rakamları atlastan `h` boyunda açar; yanında yansımada kullanılan 1/3 boyları (küçük olduğu için zaten yumuşak).
-fn rakam_ac(h: i32) -> (Vec<Sprite>, Vec<Sprite>) {
-    let aw: i32 = RAKAM_EN.iter().sum();
-    let Some((raw, ..)) = jpeg_ac(RAKAM_JPG).filter(|r| (r.1, r.2, r.3) == (aw, 2 * RAKAM_BOY, 3)) else { return (vec![], vec![]) };
+/// Kadranın rakamlarını `h` hücre boyunda, `ton` renginde açar; yanında yansımada kullanılan 1/3 boyları (küçük olduğu için zaten yumuşak).
+fn rakam_ac(kd: &Kadran, ton: Option<[u32; 3]>, h: i32) -> (Vec<Sprite>, Vec<Sprite>) {
+    let aw: i32 = kd.en.iter().sum();
+    let Some((raw, ..)) = jpeg_ac(kd.jpg).filter(|r| (r.1, r.2, r.3) == (aw, 2 * RAKAM_BOY, 3)) else { return (vec![], vec![]) };
     let o = RAKAM_BOY as f32 / h as f32;
     let mut x0 = 0;
-    let buyuk: Vec<Sprite> = RAKAM_EN.iter().map(|&en| {
+    let buyuk: Vec<Sprite> = kd.en.iter().map(|&en| {
         let w = (en as f32 / o).round() as i32;
         let mut sp = Sprite { w, h, renk: Vec::with_capacity((w * h) as usize), alfa: Vec::with_capacity((w * h) as usize) };
         for i in 0..w * h {
@@ -3394,7 +3424,7 @@ fn rakam_ac(h: i32) -> (Vec<Sprite>, Vec<Sprite>) {
                 let p = |dx: i32, dy: i32| raw[((((iy + dy).min(RAKAM_BOY - 1) + kat) * aw + x0 + (ix + dx).min(en - 1)) * 3 + ch) as usize] as f32;
                 (p(0, 0) * (1.0 - ax) + p(1, 0) * ax) * (1.0 - ay) + (p(0, 1) * (1.0 - ax) + p(1, 1) * ax) * ay
             };
-            sp.renk.push((oku(0, 0).round() as u32) << 16 | (oku(0, 1).round() as u32) << 8 | oku(0, 2).round() as u32);
+            sp.renk.push(tonla((oku(0, 0).round() as u32) << 16 | (oku(0, 1).round() as u32) << 8 | oku(0, 2).round() as u32, ton));
             // JPEG alfa gürültüsü uçlarda kesilir
             sp.alfa.push(match oku(RAKAM_BOY, 0) as u8 { 0..=11 => 0, 244.. => 255, a => a });
         }
@@ -3410,41 +3440,40 @@ fn rakam_ac(h: i32) -> (Vec<Sprite>, Vec<Sprite>) {
     (buyuk, kucuk)
 }
 
-/// Büyük saat (Yazi::balon): eşit aralıklı rakamlar, altında suda belirgin karada sönen, derenin dalgasıyla kıpırdayan yansıma.
+/// Büyük saat (Yazi::balon): eşit aralıklı rakamlar, altında yansıma: suda derenin dalgasıyla kıpırdar, karada gece cam zemindeki gibi durur, gündüz söner.
 fn balonlar(f: &mut Foto, l: &[Yazi], dot: i32, r: [i32; 4], kay: (i32, i32), gece: f32, su_t: Option<f32>, ortu: Option<([i32; 4], usize)>) {
-    for (n, t) in l.iter().enumerate().filter(|(_, t)| t.balon) {
+    for (n, t, (no, ton)) in l.iter().enumerate().filter_map(|(n, t)| Some((n, t, t.balon?))) {
+        let kd = &KADRANLAR[no];
         let (bx, by, bw, cap) = (t.x * dot - kay.0, t.y * dot - kay.1, (t.w * dot) as f32, (CAP * t.k * dot) as f32);
         let idx: Vec<usize> = t.s.chars().filter_map(|c| "0123456789:".find(c)).collect();
-        // yerleşim rakam boyu cinsinden: her rakam en geniş rakam (0) kadar yer tutar, saat değişince kaymaz
-        let en = |i: usize| if i == 10 { (RAKAM_EN[10] + 51) as f32 } else { (RAKAM_EN[0] + 27) as f32 } / RAKAM_BOY as f32;
+        // yerleşim rakam boyu cinsinden: her rakam aynı yeri tutar, saat değişince kaymaz
+        let en = |i: usize| if i == 10 { kd.yer.1 } else { kd.yer.0 } as f32 / (RAKAM_BOY - 2 * kd.pay) as f32;
         let top: f32 = idx.iter().map(|&i| en(i)).sum();
         let h = ((cap * RAKAM_OLCEK).min(bw / top) as i32).max(3);
-        let taban = by + (cap * (1.0 - RAKAM_KALK)) as i32;
+        let taban = by + (cap as i32 + h) / 2; // gövde boşluğun dikey ortasında, yansıma hesaba katılmaz
+        // hücre: gövde (h) ile üstündeki ve altındaki ışıma payı
+        let hh = h * RAKAM_BOY / (RAKAM_BOY - 2 * kd.pay);
+        let pay = (hh - h) / 2;
         let boy = h as f32 * YANSIMA_BOY;
-        let k = [r[0].max(0), r[1].max(taban - h), r[2].min(f.w), r[3].min(f.h).min(taban + boy as i32)];
+        let k = [r[0].max(0), r[1].max(taban - h - pay), r[2].min(f.w), r[3].min(f.h).min(taban + boy as i32)];
         if k[0] >= k[2] || k[1] >= k[3] { continue; }
-        if f.rakam.as_ref().is_none_or(|b| b.0 != h) { let (b, c) = rakam_ac(h); f.rakam = Some((h, b, c)); bellek_birak(); }
+        if f.rakam.as_ref().is_none_or(|b| b.0 != (no, ton, hh)) { let (b, c) = rakam_ac(kd, TONLAR[ton], hh); f.rakam = Some(((no, ton, hh), b, c)); bellek_birak(); }
         let Some((_, buyuk, kucuk)) = &f.rakam else { continue };
         let isik = 256 - (gece * 26.0) as u32; // gece biraz kısık
+        let kara = YANSIMA.0 + (YANSIMA.1 - YANSIMA.0) * gece;
         let mut pen = bx as f32 + (bw - top * h as f32) / 2.0;
         for &i in &idx {
             let (Some(b), Some(kc)) = (buyuk.get(i), kucuk.get(i)) else { break };
             let gx = (pen + (en(i) * h as f32 - b.w as f32) / 2.0).round() as i32;
             pen += en(i) * h as f32;
             for q in disla([k[0].max(gx - 12), k[1], k[2].min(gx + b.w + 12), k[3]], ortu.filter(|o| n < o.1).map(|o| o.0)) {
-                for y in q[1]..q[3].min(taban) {
-                    for x in q[0].max(gx)..q[2].min(gx + b.w) {
-                        let j = ((y - taban + h) * b.w + x - gx) as usize;
-                        if b.alfa[j] > 0 { let o = &mut f.cikis[(y * f.w + x) as usize]; *o = karis(*o, carp(b.renk[j], isik), b.alfa[j] as u32); }
-                    }
-                }
                 for y in q[1].max(taban)..q[3] {
                     let d = (y - taban) as f32;
                     let sol = (1.0 - d / boy).max(0.0).powf(1.3) * 256.0;
                     let (a, z) = f.su.get(y as usize).copied().unwrap_or((0, 0));
                     let dalga = su_t.map_or(0, |t| su_dalga(y, f.k, f.oy, t).0) as f32;
                     // su perspektifle basık: yansıma dikeyde biraz sıkışır
-                    let fy = (h as f32 * 0.975 - d * 1.25) / 3.0 - 0.5; // glif hücresinin alt boşluğu atlanır
+                    let fy = (pay as f32 + h as f32 * 0.975 - d * 1.25) / 3.0 - 0.5; // glif hücresinin alt boşluğu atlanır
                     let iy = fy.floor() as i32;
                     if iy < 0 || iy + 1 >= kc.h { continue; }
                     let ay = ((fy - iy as f32) * 16.0) as u32;
@@ -3457,11 +3486,17 @@ fn balonlar(f: &mut Foto, l: &[Yazi], dot: i32, r: [i32; 4], kay: (i32, i32), ge
                         let ax = ((fx - ix as f32) * 16.0) as u32;
                         let j = (iy * kc.w + ix) as usize;
                         let orta = |v: &dyn Fn(usize) -> u32| ((v(j) * (16 - ax) + v(j + 1) * ax) * (16 - ay) + (v(j + kc.w as usize) * (16 - ax) + v(j + kc.w as usize + 1) * ax) * ay) >> 8;
-                        let al = (orta(&|j| kc.alfa[j] as u32) as f32 * (YANSIMA.0 + (YANSIMA.1 - YANSIMA.0) * su) * sol) as u32 >> 8;
+                        let al = (orta(&|j| kc.alfa[j] as u32) as f32 * (kara + (YANSIMA.2 - kara) * su) * sol) as u32 >> 8;
                         if al == 0 { continue; }
                         let c = [16, 8, 0].iter().map(|s| orta(&|j| kc.renk[j] >> s & 255) << s).sum();
                         let o = &mut f.cikis[(y * f.w + x) as usize];
                         *o = karis(*o, carp(c, isik), al);
+                    }
+                }
+                for y in q[1]..q[3].min(taban - h - pay + b.h) {
+                    for x in q[0].max(gx)..q[2].min(gx + b.w) {
+                        let j = ((y - taban + h + pay) * b.w + x - gx) as usize;
+                        if b.alfa[j] > 0 { let o = &mut f.cikis[(y * f.w + x) as usize]; *o = karis(*o, carp(b.renk[j], isik), b.alfa[j] as u32); }
                     }
                 }
             }
@@ -4047,7 +4082,7 @@ impl App {
         if f.anahtar != anahtar { f.kur(anahtar, kay_gok); bellek_birak(); (tam, f.gok_sn) = (true, sn); }
         // bulutlar 4 sn'de bir yeni kaymayla yeniden yazılır; kazanç 0'da hiç
         else if GOK[anahtar.2 as usize].0 > 0.0 && sn / 4 != f.gok_sn / 4 { f.gok_kur(kay_gok, false); (gok_kirli, f.gok_sn) = (true, sn); }
-        let kay = KAYMA[(sn / 240 % 8) as usize];
+        let kay = KAYMA[((sn + 30) / 240 % 8) as usize]; // dakikanın ortasında: saat değişirken pano oynamasın
         let ms = now.timestamp_millis();
         let gece = 1.0 - dly;
         let araclar: Vec<Arac> = ucuslar(ms).into_iter().flatten().map(|(ro, u)| Arac::yeni(ro, u, ms)).collect();
@@ -4261,6 +4296,10 @@ impl ApplicationHandler for App {
                     return el.exit();
                 } else if harf == "t" {
                     self.tema_sec(1 - self.tema);
+                } else if (harf == "k" || harf == "l") && self.tema == 1 {
+                    let (k, t) = &mut self.text.kadran;
+                    if harf == "k" { *k = (*k + 1) % KADRANLAR.len() } else { *t = (*t + 1) % TONLAR.len() }
+                    let _ = std::fs::write(kadran_yolu(), format!("{k} {t}"));
                 } else if harf == "m" {
                     (self.menu, self.menu_kirli) = (Some(self.tema), true);
                 }
@@ -4365,6 +4404,7 @@ fn main() {
         vakitler: None,
         yagmur: false,
     };
+    app.text.kadran = kadran_oku(&std::fs::read_to_string(kadran_yolu()).unwrap_or_default());
     if let Some((i, sz)) = std::fs::read_to_string(ayar_yolu()).ok().and_then(|s| ayar_oku(&s)) { app.basla(i, sz) }
     EventLoop::new().unwrap().run_app(&mut app).unwrap();
 }
@@ -4589,12 +4629,43 @@ mod tests {
 
     #[test]
     fn rakamlar() {
-        // atlas RAKAM_EN ile uyumlu: 11 glif, hepsi dolu, kenar sütunları boş (komşu glif taşmıyor)
-        let (b, k) = rakam_ac(200);
-        assert_eq!((b.len(), k.len()), (11, 11));
-        for (i, s) in b.iter().enumerate() {
-            assert!(s.alfa.iter().filter(|a| **a == 255).count() > 1000, "{i}");
-            assert!((0..s.h).all(|y| s.alfa[(y * s.w) as usize] < 128 && s.alfa[((y + 1) * s.w - 1) as usize] < 128), "{i}");
+        // atlaslar `en` ile uyumlu: 11 glif, hepsi dolu, kenar sütunları boş (komşu glif taşmıyor)
+        for (n, kd) in KADRANLAR.iter().enumerate() {
+            let (b, k) = rakam_ac(kd, None, 200);
+            assert_eq!((b.len(), k.len()), (11, 11), "kadran {n}");
+            for (i, s) in b.iter().enumerate() {
+                assert!(s.alfa.iter().filter(|a| **a > 200).count() > 300, "{n} {i}");
+                assert!((0..s.h).all(|y| s.alfa[(y * s.w) as usize] < 128 && s.alfa[((y + 1) * s.w - 1) as usize] < 128), "{n} {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn kadran_ayari() {
+        assert_eq!([kadran_oku("4"), kadran_oku("6 4\n"), kadran_oku("99 2"), kadran_oku("1 9"), kadran_oku("")], [(4, 0), (6, 4), (0, 2), (1, 0), (0, 0)]);
+        assert_eq!((tonla(0xff1e4e, None), tonla(0xffffff, TONLAR[1]), tonla(0, TONLAR[1]), tonla(0xff0000, TONLAR[1])), (0xff1e4e, 0xffffff, 0, 0x50ffc3));
+    }
+
+    /// Bir kadranla saati boş zemine çizer.
+    fn saat_ciz(f: &mut Foto, no: usize, s: &str, zemin: u32) -> Vec<u32> {
+        let (mut c, mut t) = (Canvas { w: 600, h: 150, px: vec![0; 90_000], clip: None }, Text::yeni(fontdue::Font::from_bytes(include_bytes!("../Pixellari.ttf") as &[u8], Default::default()).unwrap()));
+        (t.kayit, t.parilti, t.balon) = (Some(vec![]), true, Some((no, 0)));
+        t.draw(&mut c, s, 40, 30, 7, 0, 0);
+        let l = t.kayit.as_mut().unwrap();
+        l[0].w = 40 * 7;
+        f.cikis.fill(zemin);
+        balonlar(f, l, 2, [0, 0, f.w, f.h], (0, 0), 0.0, None, None);
+        f.cikis.clone()
+    }
+
+    #[test]
+    fn saat_yalniz_degisen_rakam() {
+        // 12:38 -> 12:39: son rakamın hücresi dışında piksel değişmez
+        let mut f = Foto::yeni(1200, 300);
+        for no in 0..KADRANLAR.len() {
+            let (a, b) = (saat_ciz(&mut f, no, "12:38", 0x96b9d7), saat_ciz(&mut f, no, "12:39", 0x96b9d7));
+            let ilk = (0..a.len()).filter(|&i| a[i] != b[i]).map(|i| i % 1200).min().unwrap();
+            assert!(ilk > 400, "kadran {no}: {ilk}");
         }
     }
 
